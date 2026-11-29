@@ -6,6 +6,7 @@ package com.microsoft.sqlserver.jdbc;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.lang.reflect.Field;
@@ -19,7 +20,7 @@ import org.junit.jupiter.api.Test;
  */
 public class ColumnAlwaysEncryptedUpdateTest {
 
-    private static JDBCType updatedJdbcType(SSType physicalType, SSType baseType) throws Exception {
+    private static DTV updatedDtv(SSType physicalType, SSType baseType, String value) throws Exception {
         SQLServerConnection con = mock(SQLServerConnection.class);
         when(con.sendStringParametersAsUnicode()).thenReturn(false);
         when(con.isKatmaiOrLater()).thenReturn(true);
@@ -37,12 +38,16 @@ public class ColumnAlwaysEncryptedUpdateTest {
         }
 
         Column column = new Column(typeInfo, "col", null, cryptoMetadata);
-        column.updateValue(JDBCType.VARCHAR, "0a1b", JavaType.STRING, null, null, null, con,
+        column.updateValue(JDBCType.VARCHAR, value, JavaType.STRING, null, null, null, con,
                 SQLServerStatementColumnEncryptionSetting.USE_CONNECTION_SETTING, null, false, 1);
 
         Field f = Column.class.getDeclaredField("updaterDTV");
         f.setAccessible(true);
-        return ((DTV) f.get(column)).getJdbcType();
+        return (DTV) f.get(column);
+    }
+
+    private static JDBCType updatedJdbcType(SSType physicalType, SSType baseType) throws Exception {
+        return updatedDtv(physicalType, baseType, "0a1b").getJdbcType();
     }
 
     /** updateString on an encrypted CHAR/VARCHAR column must not be treated as a hex string for a binary column. */
@@ -50,6 +55,17 @@ public class ColumnAlwaysEncryptedUpdateTest {
     public void testUpdateStringEncryptedVarcharIsNotRetypedAsBinary() throws Exception {
         assertEquals(JDBCType.VARCHAR, updatedJdbcType(SSType.VARBINARY, SSType.VARCHAR));
         assertEquals(JDBCType.VARCHAR, updatedJdbcType(SSType.VARBINARY, SSType.CHAR));
+    }
+
+    /** Text that is not valid hex must reach the send operation unchanged for encrypted CHAR/VARCHAR columns. */
+    @Test
+    public void testUpdateStringEncryptedVarcharSendsPlainText() throws Exception {
+        for (SSType baseType : new SSType[] {SSType.VARCHAR, SSType.CHAR}) {
+            DTV dtv = updatedDtv(SSType.VARBINARY, baseType, "plain text, not hex");
+            DTVExecuteOp op = mock(DTVExecuteOp.class);
+            dtv.executeOp(op);
+            verify(op).execute(dtv, "plain text, not hex");
+        }
     }
 
     /** A plain (non-encrypted) binary column still takes a hex string. */
