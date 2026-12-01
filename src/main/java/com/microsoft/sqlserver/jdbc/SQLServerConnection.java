@@ -7031,8 +7031,14 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
             // Send length of token
             tdsWriter.writeInt(accessToken.length);
 
-            // Send federated authentication access token.
-            tdsWriter.writeBytes(accessToken, 0, accessToken.length);
+            // Mask token bytes in packet diagnostics without changing the authentication payload.
+            tdsWriter.setDataLoggable(false);
+            try {
+                tdsWriter.writeBytes(accessToken, 0, accessToken.length);
+            } finally {
+                // startRequest enables data logging; restore it even if the token write fails.
+                tdsWriter.setDataLoggable(true);
+            }
 
             TDSReader tdsReader;
             tdsReader = fedAuthCommand.startResponse();
