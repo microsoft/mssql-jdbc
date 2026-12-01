@@ -7,6 +7,7 @@
 
 package com.microsoft.sqlserver.jdbc;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -92,6 +93,29 @@ class FeatureExtAckTest {
 
         TDSParser.parse(reader(response.array()), "FeatureExtAckTest");
 
+        assertEquals(1, connection.getNegotiatedVectorVersion());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {4089, 4090, 4091, 12001})
+    void testSessionRecoveryBodyPreservedAcrossChunksAndPackets(int length) throws SQLServerException {
+        byte[] state = new byte[length];
+        for (int i = 0; i < state.length; i++) {
+            state[i] = (byte) (i * 31 + i / 251);
+        }
+        int stateId = 42;
+        int bodyLength = 6 + state.length;
+        ByteBuffer response = ByteBuffer.allocate(6 + bodyLength + 7).order(ByteOrder.LITTLE_ENDIAN);
+        response.put((byte) TDS.TDS_FEATURE_EXTENSION_ACK).put(TDS.TDS_FEATURE_EXT_SESSIONRECOVERY).putInt(bodyLength)
+                .put((byte) stateId).put((byte) 0xFF).putInt(state.length).put(state)
+                .put(TDS.TDS_FEATURE_EXT_VECTORSUPPORT).putInt(1).put((byte) 1).put((byte) TDS.FEATURE_EXT_TERMINATOR);
+        IdleConnectionResiliency recovery = connection.getSessionRecovery();
+        recovery.setSessionStateTable(new SessionStateTable());
+
+        TDSParser.parse(reader(response.array()), "FeatureExtAckTest");
+
+        assertArrayEquals(state, recovery.getSessionStateTable().getSessionStateInitial()[stateId]);
+        assertTrue(recovery.isConnectionRecoveryPossible());
         assertEquals(1, connection.getNegotiatedVectorVersion());
     }
 

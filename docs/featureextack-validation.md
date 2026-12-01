@@ -14,4 +14,5 @@ limit. Buffer growth and the final contiguous copy add memory/copying overhead.
 
 `FeatureExtAckTest` covers negative lengths, bounded initial reads for large
 declared lengths, truncated bodies, empty acknowledgements, and valid multi-packet
-bodies followed by another feature.
+bodies followed by another feature. Session-recovery cases also assert stored
+state byte-for-byte across chunk and packet boundaries.
