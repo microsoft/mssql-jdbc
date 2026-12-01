@@ -396,6 +396,32 @@ public class BasicConnectionTest extends AbstractTest {
         }
     }
 
+    /** Verifies pooled connection reuse works when connection retries are disabled or enabled. */
+    @ParameterizedTest(name = "connectRetryCount={0}")
+    @ValueSource(ints = {0, 1})
+    public void testPooledConnectionResetWithConnectRetryCount(int connectRetryCount) throws SQLException {
+        SQLServerConnectionPoolDataSource dataSource = new SQLServerConnectionPoolDataSource();
+        dataSource.setURL(connectionString);
+        dataSource.setConnectRetryCount(connectRetryCount);
+        PooledConnection pooledConnection = dataSource.getPooledConnection();
+        try {
+            try (Connection first = pooledConnection.getConnection()) {
+                // Closing an unused handle still requires the next handle's first request to reset the session.
+            }
+
+            for (int reuse = 0; reuse < 2; reuse++) {
+                try (Connection connection = pooledConnection.getConnection();
+                        Statement statement = connection.createStatement();
+                        ResultSet resultSet = statement.executeQuery("SELECT 1")) {
+                    assertTrue(resultSet.next());
+                    assertEquals(1, resultSet.getInt(1));
+                }
+            }
+        } finally {
+            pooledConnection.close();
+        }
+    }
+
     @Test
     @Tag(Constants.xAzureSQLDB) // Switching databases is not supported against Azure, skip/
     public void testPooledConnectionDB() throws SQLException {
