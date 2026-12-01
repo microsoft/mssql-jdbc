@@ -21,11 +21,6 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/)
 
 ### Changed
 
-- **Enhance FedAuth Packet Diagnostics**
-  - **What was changed**: Applied the existing diagnostic masking control to FedAuth token payloads and restored normal data logging after the write.
-  - **Who benefits**: Applications collecting verbose TDS packet diagnostics during federated authentication.
-  - **Impact**: Token payloads appear as placeholders in packet traces; transmitted bytes, authentication behavior, and public APIs remain unchanged.
-
 - **Strengthen JDBC URL Port and Instance-Name Validation** [#3031](https://github.com/microsoft/mssql-jdbc/pull/3031)
   - **What was changed**: Validated port segments as non-empty numeric values in the range `0–65535` and rejected instance names containing `=`.
   - **Who benefits**: Applications constructing SQL Server JDBC URLs and users diagnosing malformed connection strings.
