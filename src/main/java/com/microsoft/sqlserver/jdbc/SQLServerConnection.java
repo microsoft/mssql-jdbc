@@ -7,6 +7,7 @@ package com.microsoft.sqlserver.jdbc;
 
 import static java.nio.charset.StandardCharsets.UTF_16LE;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.Serializable;
 import java.net.DatagramPacket;
@@ -7335,11 +7336,21 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
                 int dataLen;
                 dataLen = tdsReader.readInt();
 
-                byte[] data = new byte[dataLen];
-                if (dataLen > 0) {
-                    tdsReader.readBytes(data, 0, dataLen);
+                if (dataLen < 0) {
+                    tdsReader.throwInvalidTDS();
                 }
-                onFeatureExtAck(featureId, data);
+
+                // Grow the feature buffer only after reading each part of the body.
+                int chunkSize = Math.min(dataLen, 4096);
+                ByteArrayOutputStream data = new ByteArrayOutputStream(chunkSize);
+                byte[] chunk = new byte[chunkSize];
+                for (int remaining = dataLen; remaining > 0;) {
+                    int length = Math.min(remaining, chunk.length);
+                    tdsReader.readBytes(chunk, 0, length);
+                    data.write(chunk, 0, length);
+                    remaining -= length;
+                }
+                onFeatureExtAck(featureId, data.toByteArray());
             }
         } while (featureId != TDS.FEATURE_EXT_TERMINATOR);
     }
