@@ -21,11 +21,6 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/)
 
 ### Changed
 
-- **Enhance DataSource Diagnostic Value Filtering**
-  - **What was changed**: Reused a common credential-property classification for DataSource tracing and JDBC URL parsing, and retained URL/Reference method tracing without recording their values.
-  - **Who benefits**: Applications collecting detailed driver diagnostics.
-  - **Impact**: Credential values are omitted from diagnostic records; property storage, returned URLs, JNDI reconstruction, and connection behavior are unchanged.
-
 - **Strengthen JDBC URL Port and Instance-Name Validation** [#3031](https://github.com/microsoft/mssql-jdbc/pull/3031)
   - **What was changed**: Validated port segments as non-empty numeric values in the range `0–65535` and rejected instance names containing `=`.
   - **Who benefits**: Applications constructing SQL Server JDBC URLs and users diagnosing malformed connection strings.
