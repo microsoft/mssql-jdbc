@@ -5,6 +5,7 @@
 package com.microsoft.sqlserver.jdbc.connection;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayInputStream;
@@ -15,7 +16,16 @@ import java.io.ObjectOutput;
 import java.io.ObjectOutputStream;
 import java.io.PrintWriter;
 import java.sql.Connection;
+import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.logging.Filter;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import com.microsoft.sqlserver.jdbc.SQLServerXADataSource;
 import com.microsoft.sqlserver.jdbc.SQLServerDataSource;
@@ -25,6 +35,9 @@ import com.microsoft.sqlserver.jdbc.ISQLServerDataSource;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.platform.runner.JUnitPlatform;
 import org.junit.runner.RunWith;
 
@@ -68,6 +81,71 @@ public class NativeMSSQLDataSourceTest extends AbstractTest {
         try (Connection conn = ds.getConnection()) {}
         ds = testSerial(ds);
         try (Connection conn = ds.getConnection()) {}
+    }
+
+    /**
+     * Detailed tracing must preserve real connection/query behavior without attaching URLs or References to records.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"FINER", "FINEST"})
+    @ResourceLock("java.util.logging")
+    public void testConnectionWithDetailedTracing(String levelName) throws SQLException {
+        Logger logger = Logger.getLogger("com.microsoft.sqlserver.jdbc.DataSource");
+        Level originalLevel = logger.getLevel();
+        Filter originalFilter = logger.getFilter();
+        boolean originalUseParentHandlers = logger.getUseParentHandlers();
+        Handler[] originalHandlers = logger.getHandlers();
+        List<LogRecord> records = new ArrayList<>();
+        Handler capture = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                records.add(record);
+            }
+
+            @Override
+            public void flush() {
+                // Records are collected synchronously without buffering.
+            }
+
+            @Override
+            public void close() {
+                // The enclosing finally block restores the logger.
+            }
+        };
+        try {
+            // Isolate the logger so application-configured handlers cannot receive test connection settings.
+            for (Handler handler : originalHandlers) {
+                logger.removeHandler(handler);
+            }
+            logger.setUseParentHandlers(false);
+            logger.setFilter(null);
+            logger.setLevel(Level.parse(levelName));
+            logger.addHandler(capture);
+
+            SQLServerDataSource ds = new SQLServerDataSource();
+            ds.setURL(connectionString);
+            assertTrue(connectionString.equals(ds.getURL()), "Tracing must preserve the configured URL");
+            ds.getReference();
+            try (Connection conn = ds.getConnection(); Statement stmt = conn.createStatement();
+                    ResultSet rs = stmt.executeQuery("SELECT 1")) {
+                assertTrue(rs.next());
+                assertEquals(1, rs.getInt(1));
+            }
+            for (String method : new String[] {"setURL", "getURL", "getReference"}) {
+                assertTrue(records.stream().anyMatch(record -> method.equals(record.getSourceMethodName())),
+                        "Expected method tracing for " + method);
+                records.stream().filter(record -> method.equals(record.getSourceMethodName())).forEach(
+                        record -> assertNull(record.getParameters(), "URL/Reference tracing must omit values"));
+            }
+        } finally {
+            logger.removeHandler(capture);
+            logger.setLevel(originalLevel);
+            logger.setFilter(originalFilter);
+            logger.setUseParentHandlers(originalUseParentHandlers);
+            for (Handler handler : originalHandlers) {
+                logger.addHandler(handler);
+            }
+        }
     }
 
     @Test
