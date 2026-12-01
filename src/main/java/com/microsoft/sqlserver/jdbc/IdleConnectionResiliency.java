@@ -14,8 +14,6 @@ import static com.microsoft.sqlserver.jdbc.SQLServerConnection.loggerResiliency;
 
 
 class IdleConnectionResiliency {
-    // [MS-TDS] 2.2.7.21 limits StateLen to 0xFFFF.
-    private static final int MAX_SESSION_STATE_LENGTH = 0xFFFF;
     private static final java.util.logging.Logger loggerExternal = java.util.logging.Logger
             .getLogger("com.microsoft.sqlserver.jdbc.IdleConnectionResiliency");
     private boolean connectionRecoveryNegotiated;
@@ -91,37 +89,25 @@ class IdleConnectionResiliency {
         this.unprocessedResponseCount.set(0);
     }
 
-    void parseInitialSessionStateData(TDSReader tdsReader, int dataLength,
-            byte[][] sessionStateInitial) throws SQLServerException {
-        int remaining = dataLength;
-        while (remaining > 0) {
-            if (remaining < 2) {
-                tdsReader.throwInvalidTDS();
-            }
-            byte[] header = tdsReader.readBoundedBytes(2, 2);
-            int sessionStateId = header[0] & 0xFF;
-            if (0xFF == sessionStateId) {
-                tdsReader.throwInvalidTDS();
-            }
-            remaining -= 2;
-            int byteLength = header[1] & 0xFF;
-            int sessionStateLength = byteLength;
+    void parseInitialSessionStateData(byte[] data, byte[][] sessionStateInitial) {
+        int bytesRead = 0;
+
+        // Contains StateId, StateLen, StateValue
+        while (bytesRead < data.length) {
+            short sessionStateId = (short) (data[bytesRead] & 0xFF);
+            bytesRead++;
+            int sessionStateLength;
+            int byteLength = data[bytesRead] & 0xFF;
+            bytesRead++;
             if (byteLength == 0xFF) {
-                if (remaining < 4) {
-                    tdsReader.throwInvalidTDS();
-                }
-                sessionStateLength = Util.readInt(tdsReader.readBoundedBytes(4, 4), 0);
-                remaining -= 4;
+                sessionStateLength = (int) (Util.readInt(data, bytesRead) & 0xFFFFFFFFL);
+                bytesRead += 4;
+            } else {
+                sessionStateLength = byteLength;
             }
-            if (sessionStateLength < 0 || sessionStateLength > MAX_SESSION_STATE_LENGTH
-                    || sessionStateLength > remaining) {
-                tdsReader.throwInvalidTDS();
-            }
-            byte[] state = tdsReader.readBoundedBytes(sessionStateLength, MAX_SESSION_STATE_LENGTH);
-            if (null != sessionStateInitial) {
-                sessionStateInitial[sessionStateId] = state;
-            }
-            remaining -= sessionStateLength;
+            sessionStateInitial[sessionStateId] = new byte[sessionStateLength];
+            System.arraycopy(data, bytesRead, sessionStateInitial[sessionStateId], 0, sessionStateLength);
+            bytesRead += sessionStateLength;
         }
     }
 

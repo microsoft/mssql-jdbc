@@ -7409,33 +7409,6 @@ final class TDSReader implements Serializable {
         }
     }
 
-    final byte[] readBoundedBytes(int valueLength, int maximumLength) throws SQLServerException {
-        if (valueLength < 0 || valueLength > maximumLength) {
-            throwInvalidTDS();
-        }
-
-        boolean wasStreaming = isStreaming;
-        TDSReaderMark start = mark();
-        try {
-            // Verify the complete bounded field without crossing a message boundary before allocating its array.
-            int remaining = valueLength;
-            while (remaining > 0) {
-                int length = Math.min(remaining, availableCurrentPacket());
-                payloadOffset += length;
-                remaining -= length;
-                if (remaining > 0 && (currentPacket.isEOM() || !nextPacket())) {
-                    throwInvalidTDS();
-                }
-            }
-            reset(start);
-            byte[] data = new byte[valueLength];
-            readBytes(data, 0, valueLength);
-            return data;
-        } finally {
-            isStreaming = wasStreaming;
-        }
-    }
-
     final byte[] readWrappedBytes(int valueLength) throws SQLServerException {
         assert valueLength <= valueBytes.length;
         readBytes(valueBytes, 0, valueLength);

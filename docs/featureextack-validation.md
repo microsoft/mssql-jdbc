@@ -1,28 +1,18 @@
 # Improved FEATUREEXTACK validation
 
-`SQLServerConnection.processFeatureExtAck` validates feature-specific sizes before
-body allocation. Negative and unsupported lengths use the invalid-TDS error path.
+`SQLServerConnection.processFeatureExtAck` now rejects negative feature-data
+lengths through the existing invalid-TDS error path. It reads feature bodies in
+chunks of at most 4,096 bytes, growing the accumulated buffer only after each
+successful read rather than allocating the full declared length up front.
 
-| Acknowledgement | Supported size |
-| --- | --- |
-| FEDAUTH, without a PRELOGIN nonce | 0 bytes |
-| Data classification, supported versions | 2 bytes |
-| UTF-8, DNS caching, vector, JSON, user agent, enhanced routing | 1 byte |
-| Column encryption | 1-512 bytes: version plus optional BYTE-length-prefixed UTF-16 enclave type |
-| Session recovery | Parsed one state at a time; each state is at most 65,535 bytes and must fit the remaining feature body |
+Valid acknowledgements spanning multiple TDS packets retain their existing
+feature-specific processing. Truncated bodies use the reader's existing error
+handling.
 
-`TDSReader.readBoundedBytes` checks the field limit, then verifies that its bytes
-exist within the current logical TDS message before allocating the result array.
-It preserves streaming mode and permits fields spanning multiple packets, but
-never borrows bytes from the next message.
+This improves initial allocation behavior; it does not impose a total feature-size
+limit. Buffer growth and the final contiguous copy add memory/copying overhead.
 
-Session recovery no longer accumulates the whole feature body. Its nested headers
-and lengths are validated before each bounded value read. No arbitrary global
-feature-size cap or 4 KiB accumulation buffer is introduced.
-
-Tests cover length boundaries, truncation, message boundaries, streaming-mode
-preservation, and byte-for-byte session-state preservation followed by another
-feature.
-
-Protocol references: [FEATUREEXTACK](https://learn.microsoft.com/openspecs/windows_protocols/ms-tds/2eb82f8e-11f0-46dc-b42d-27302fa4701a)
-and [SESSIONSTATE](https://learn.microsoft.com/openspecs/windows_protocols/ms-tds/626fbe19-f356-4599-ba17-c70f44005106).
+`FeatureExtAckTest` covers negative lengths, bounded initial reads for large
+declared lengths, truncated bodies, empty acknowledgements, and valid multi-packet
+bodies followed by another feature. Session-recovery cases also assert stored
+state byte-for-byte across chunk and packet boundaries.

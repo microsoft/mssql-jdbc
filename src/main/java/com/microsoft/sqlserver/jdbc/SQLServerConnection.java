@@ -7,6 +7,7 @@ package com.microsoft.sqlserver.jdbc;
 
 import static java.nio.charset.StandardCharsets.UTF_16LE;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.Serializable;
 import java.net.DatagramPacket;
@@ -7329,66 +7330,29 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
         // read feature ID
         byte featureId;
         do {
-            featureId = tdsReader.readBoundedBytes(1, 1)[0];
+            featureId = (byte) tdsReader.readUnsignedByte();
 
             if (featureId != TDS.FEATURE_EXT_TERMINATOR) {
-                int dataLen = Util.readInt(tdsReader.readBoundedBytes(4, 4), 0);
+                int dataLen;
+                dataLen = tdsReader.readInt();
 
                 if (dataLen < 0) {
                     tdsReader.throwInvalidTDS();
                 }
 
-                if (TDS.TDS_FEATURE_EXT_SESSIONRECOVERY == featureId) {
-                    if (null == routingInfo && null == sessionRecovery.getSessionStateTable()) {
-                        tdsReader.throwInvalidTDS();
-                    }
-                    if (null == routingInfo && connectionlogger.isLoggable(Level.FINER)) {
-                        connectionlogger.fine(toString()
-                                + " Received feature extension acknowledgement for Idle Connection Resiliency.");
-                    }
-                    sessionRecovery.parseInitialSessionStateData(tdsReader, dataLen,
-                            null == routingInfo ? sessionRecovery.getSessionStateTable().getSessionStateInitial()
-                                                : null);
-                    if (null == routingInfo) {
-                        sessionRecovery.setConnectionRecoveryNegotiated(true);
-                        sessionRecovery.setConnectionRecoveryPossible(true);
-                    }
-                } else {
-                    onFeatureExtAck(featureId, readFeatureExtAckData(tdsReader, featureId, dataLen));
+                // Grow the feature buffer only after reading each part of the body.
+                int chunkSize = Math.min(dataLen, 4096);
+                ByteArrayOutputStream data = new ByteArrayOutputStream(chunkSize);
+                byte[] chunk = new byte[chunkSize];
+                for (int remaining = dataLen; remaining > 0;) {
+                    int length = Math.min(remaining, chunk.length);
+                    tdsReader.readBytes(chunk, 0, length);
+                    data.write(chunk, 0, length);
+                    remaining -= length;
                 }
+                onFeatureExtAck(featureId, data.toByteArray());
             }
         } while (featureId != TDS.FEATURE_EXT_TERMINATOR);
-    }
-
-    private byte[] readFeatureExtAckData(TDSReader tdsReader, byte featureId, int dataLen) throws SQLServerException {
-        int minLength = 1;
-        int maxLength = 1;
-        switch (featureId) {
-            case TDS.TDS_FEATURE_EXT_FEDAUTH:
-                // This driver does not send a PRELOGIN nonce.
-                minLength = maxLength = 0;
-                break;
-            case TDS.TDS_FEATURE_EXT_AE:
-                // Version, BYTE character count, and at most 255 UTF-16 characters.
-                maxLength = 2 + 2 * 0xFF;
-                break;
-            case TDS.TDS_FEATURE_EXT_DATACLASSIFICATION:
-                minLength = maxLength = 2;
-                break;
-            case TDS.TDS_FEATURE_EXT_UTF8SUPPORT:
-            case TDS.TDS_FEATURE_EXT_AZURESQLDNSCACHING:
-            case TDS.TDS_FEATURE_EXT_VECTORSUPPORT:
-            case TDS.TDS_FEATURE_EXT_JSONSUPPORT:
-            case TDS.TDS_FEATURE_EXT_USERAGENT:
-            case TDS.TDS_FEATURE_EXT_ENHANCEDROUTING:
-                break;
-            default:
-                throw new SQLServerException(SQLServerException.getErrString("R_UnknownFeatureAck"), null);
-        }
-        if (dataLen < minLength) {
-            tdsReader.throwInvalidTDS();
-        }
-        return tdsReader.readBoundedBytes(dataLen, maxLength);
     }
 
     private void onFeatureExtAck(byte featureId, byte[] data) throws SQLServerException {
@@ -7538,6 +7502,18 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
                         dnsCache.remove(currentConnectPlaceHolder.getServerName());
                     }
                 }
+                break;
+            }
+
+            case TDS.TDS_FEATURE_EXT_SESSIONRECOVERY: {
+                if (connectionlogger.isLoggable(Level.FINER)) {
+                    connectionlogger.fine(
+                            toString() + " Received feature extension acknowledgement for Idle Connection Resiliency.");
+                }
+                sessionRecovery.parseInitialSessionStateData(data,
+                        sessionRecovery.getSessionStateTable().getSessionStateInitial());
+                sessionRecovery.setConnectionRecoveryNegotiated(true);
+                sessionRecovery.setConnectionRecoveryPossible(true);
                 break;
             }
 
