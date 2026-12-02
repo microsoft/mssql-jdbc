@@ -1698,6 +1698,18 @@ public class SQLServerDataSource
                 SQLServerDriverStringProperty.OTEL_STATEMENT_SPAN_DURATION_THRESHOLD.toString(), null);
     }
 
+    /** Sets root span attribute filters, for example {mssql.statement.retry_count>=2,mssql.statement.outcome=failure}. */
+    public void setOtelSpanAttributeFilters(String filters) {
+        setStringProperty(connectionProps,
+                SQLServerDriverStringProperty.OTEL_SPAN_ATTRIBUTE_FILTERS.toString(), filters);
+    }
+
+    /** Returns the configured root span attribute filters. */
+    public String getOtelSpanAttributeFilters() {
+        return getStringProperty(connectionProps,
+                SQLServerDriverStringProperty.OTEL_SPAN_ATTRIBUTE_FILTERS.toString(), null);
+    }
+
     /**
      * Sets a property string value.
      *

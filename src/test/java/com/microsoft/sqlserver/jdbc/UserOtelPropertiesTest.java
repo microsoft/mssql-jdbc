@@ -23,7 +23,7 @@ class UserOtelPropertiesTest {
             names.add(info.name);
         }
         assertTrue(names.containsAll(Arrays.asList("otelEndpoint", "otelAccessTokenCallback", "otelLogLevel",
-                "otelConnectionSpanDurationThreshold", "otelStatementSpanDurationThreshold")));
+                "otelConnectionSpanDurationThreshold", "otelStatementSpanDurationThreshold", "otelSpanAttributeFilters")));
         assertFalse(names.contains("otelAccessTokenCallbackClass"));
     }
 
@@ -39,7 +39,18 @@ class UserOtelPropertiesTest {
         for (String[] option : invalid) {
             SQLServerException error = assertThrows(SQLServerException.class,
                     () -> new SQLServerDriver().connect(
-                            "jdbc:sqlserver://localhost;loginTimeout=INVALID;" + option[0] + "=" + option[1],
+                            "jdbc:sqlserver://localhost;" + option[0] + "=" + option[1],
+                            new Properties()));
+            assertEquals("Invalid user telemetry configuration.", error.getMessage(), option[0]);
+            assertNull(error.getCause());
+        }
+        String[][] invalidSpanFilters = {{"otelSpanAttributeFilters", "{}"},
+                {"otelSpanAttributeFilters", "{unknown.attribute=2}"},
+                {"otelSpanAttributeFilters", "{mssql.statement.retry_count=-1}"}};
+        for (String[] option : invalidSpanFilters) {
+            SQLServerException error = assertThrows(SQLServerException.class,
+                    () -> new SQLServerDriver().connect(
+                            "jdbc:sqlserver://localhost;" + option[0] + "=" + option[1],
                             new Properties()));
             assertEquals("Invalid user telemetry configuration.", error.getMessage(), option[0]);
             assertNull(error.getCause());
@@ -51,7 +62,7 @@ class UserOtelPropertiesTest {
         SQLServerDataSource ds = new SQLServerDataSource();
         assertEquals(0, ds.getClass().getMethod("getOtelLogLevel").invoke(ds));
         for (String suffix : Arrays.asList("Endpoint", "AccessTokenCallback", "ConnectionSpanDurationThreshold",
-                "StatementSpanDurationThreshold")) {
+                "StatementSpanDurationThreshold", "SpanAttributeFilters")) {
             assertNull(ds.getClass().getMethod("getOtel" + suffix).invoke(ds));
             String value = suffix.endsWith("Threshold") ? "0.000000001" : "value";
             ds.getClass().getMethod("setOtel" + suffix, String.class).invoke(ds, value);

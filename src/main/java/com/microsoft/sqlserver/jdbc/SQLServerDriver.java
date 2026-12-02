@@ -686,6 +686,7 @@ enum SQLServerDriverStringProperty {
     OTEL_ACCESS_TOKEN_CALLBACK("otelAccessTokenCallback", null),
     OTEL_CONNECTION_SPAN_DURATION_THRESHOLD("otelConnectionSpanDurationThreshold", null),
     OTEL_STATEMENT_SPAN_DURATION_THRESHOLD("otelStatementSpanDurationThreshold", null),
+    OTEL_SPAN_ATTRIBUTE_FILTERS("otelSpanAttributeFilters", null),
     RETRY_EXEC("retryExec", ""),
     RETRY_CONN("retryConn", ""),
     QUOTED_IDENTIFIER("quotedIdentifier", OnOffOption.ON.toString()),
@@ -1018,6 +1019,8 @@ public final class SQLServerDriver implements java.sql.Driver {
                     null),
             new SQLServerDriverPropertyInfo(
                     SQLServerDriverStringProperty.OTEL_STATEMENT_SPAN_DURATION_THRESHOLD.toString(), null, false, null),
+            new SQLServerDriverPropertyInfo(
+                    SQLServerDriverStringProperty.OTEL_SPAN_ATTRIBUTE_FILTERS.toString(), null, false, null),
             new SQLServerDriverPropertyInfo(SQLServerDriverStringProperty.RETRY_EXEC.toString(),
                     SQLServerDriverStringProperty.RETRY_EXEC.getDefaultValue(), false, null),
             new SQLServerDriverPropertyInfo(SQLServerDriverStringProperty.RETRY_CONN.toString(),

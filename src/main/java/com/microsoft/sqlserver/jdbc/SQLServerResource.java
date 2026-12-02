@@ -599,7 +599,7 @@ public final class SQLServerResource extends ListResourceBundle {
         {"R_vectorNotSupported", "Vector type is not supported by the server. Enable vector support by setting the vectorTypeSupport connection property."},
         {"R_float16VectorNotSupported", "FLOAT16 vector type is not supported by the server. The server only supports FLOAT32 vectors (vector version 1)."},
         {"R_severeError", "A severe error occurred on the current command.  The results, if any, should be discarded."},
-           
+        {"R_otelSpanAttributeFiltersPropertyDescription", "Comma-separated root span attribute filters in braces, for example {mssql.statement.retry_count>=2,mssql.statement.outcome=failure}. Numeric attributes support comparisons; string and boolean attributes support exact equality and inequality."},
     };
 }
 // @formatter:on

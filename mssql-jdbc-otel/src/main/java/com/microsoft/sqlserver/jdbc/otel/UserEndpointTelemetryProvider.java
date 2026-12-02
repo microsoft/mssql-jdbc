@@ -173,6 +173,7 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
         final BigDecimal connectionThreshold;
         final BigDecimal statementThreshold;
         final long id = ROUTES.incrementAndGet();
+        final List<SpanAttributeFilter> spanAttributeFilters;
 
         Options(Properties options) {
             ClassLoader loader = Thread.currentThread().getContextClassLoader();
@@ -184,6 +185,7 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
             }
             connectionThreshold = threshold(options, "otelConnectionSpanDurationThreshold");
             statementThreshold = threshold(options, "otelStatementSpanDurationThreshold");
+            spanAttributeFilters = parseSpanAttributeFilters(options);
         }
 
         private static BigDecimal threshold(Properties options, String key) {
@@ -200,10 +202,48 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
             return nanos;
         }
 
+        private static List<SpanAttributeFilter> parseSpanAttributeFilters(Properties options) {
+            String raw = options.getProperty("otelSpanAttributeFilters");
+            if (raw == null) {
+                return Collections.emptyList();
+            }
+            String value = raw.trim();
+            if (value.startsWith("{") && value.endsWith("}")) {
+                value = value.substring(1, value.length() - 1).trim();
+            }
+            List<SpanAttributeFilter> filters = new ArrayList<>();
+            for (String entry : value.split(",", -1)) {
+                String trimmed = entry.trim();
+                Operator[] operators = {Operator.GREATER_EQUAL, Operator.LESS_EQUAL, Operator.NOT_EQUAL,
+                        Operator.GREATER_THAN, Operator.LESS_THAN, Operator.EQUAL};
+                for (Operator operator : operators) {
+                    int position = trimmed.indexOf(operator.text);
+                    if (position > 0) {
+                        String key = trimmed.substring(0, position).trim();
+                        String expected = trimmed.substring(position + operator.text.length()).trim();
+                        filters.add(new SpanAttributeFilter(key, operator, expected));
+                        break;
+                    }
+                }
+            }
+            return Collections.unmodifiableList(filters);
+        }
+
         boolean traces(PerformanceLogEvent root) {
             BigDecimal threshold = root.getStatementId() == 0 ? connectionThreshold : statementThreshold;
-            return level != 0 && (level == 2 || root.hasException())
-                    && (threshold == null || BigDecimal.valueOf(root.getDurationNanos()).compareTo(threshold) > 0);
+            if (level == 0 || (level == 1 && !root.hasException())) {
+                return false;
+            }
+            if (threshold != null
+                    && BigDecimal.valueOf(root.getDurationNanos()).compareTo(threshold) <= 0) {
+                return false;
+            }
+            for (SpanAttributeFilter filter : spanAttributeFilters) {
+                if (!filter.matches(root)) {
+                    return false;
+                }
+            }
+            return true;
         }
     }
 
@@ -806,6 +846,79 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
         @Override
         public CompletableResultCode shutdown() {
             return delegate.shutdown();
+        }
+    }
+
+    private enum Operator {
+        EQUAL("="), NOT_EQUAL("!="), GREATER_THAN(">"), GREATER_EQUAL(">="), LESS_THAN("<"), LESS_EQUAL("<=");
+        final String text;
+        Operator(String text) { this.text = text; }
+    }
+
+    private static final class SpanAttributeFilter {
+        private final String key;
+        private final Operator operator;
+        private final String expected;
+
+        SpanAttributeFilter(String key, Operator operator, String expected) {
+            this.key = key;
+            this.operator = operator;
+            this.expected = expected;
+        }
+
+        boolean matches(PerformanceLogEvent root) {
+            if ("mssql.span.duration".equals(key)) {
+                BigDecimal actualNanos = BigDecimal.valueOf(root.getDurationNanos());
+                BigDecimal expectedNanos;
+                try {
+                    expectedNanos = new BigDecimal(expected).scaleByPowerOfTen(9);
+                } catch (NumberFormatException e) {
+                    return false;
+                }
+                return compare(actualNanos, expectedNanos, operator);
+            }
+            Object actual = root.getAttributes().get(key);
+            if (actual == null) {
+                return false;
+            }
+            if (actual instanceof Number) {
+                BigDecimal actualNumber;
+                if (actual instanceof Long) {
+                    actualNumber = BigDecimal.valueOf(((Long) actual).longValue());
+                } else if (actual instanceof Integer) {
+                    actualNumber = BigDecimal.valueOf(((Integer) actual).intValue());
+                } else {
+                    actualNumber = new BigDecimal(actual.toString());
+                }
+                BigDecimal expectedNumber;
+                try {
+                    expectedNumber = new BigDecimal(expected);
+                } catch (NumberFormatException e) {
+                    return false;
+                }
+                return compare(actualNumber, expectedNumber, operator);
+            }
+            String actualText;
+            if (actual instanceof Boolean) {
+                actualText = actual.toString();
+            } else if (actual instanceof String) {
+                actualText = (String) actual;
+            } else {
+                actualText = actual.toString();
+            }
+            int equality = actualText.equals(expected) ? 0 : 1;
+            return operator == Operator.EQUAL ? equality == 0 : operator == Operator.NOT_EQUAL ? equality != 0 : false;
+        }
+
+        private static boolean compare(BigDecimal actual, BigDecimal expected, Operator operator) {
+            int compared = actual.compareTo(expected);
+            if (operator == Operator.EQUAL) return compared == 0;
+            if (operator == Operator.NOT_EQUAL) return compared != 0;
+            if (operator == Operator.GREATER_THAN) return compared > 0;
+            if (operator == Operator.GREATER_EQUAL) return compared >= 0;
+            if (operator == Operator.LESS_THAN) return compared < 0;
+            if (operator == Operator.LESS_EQUAL) return compared <= 0;
+            return false;
         }
     }
 }

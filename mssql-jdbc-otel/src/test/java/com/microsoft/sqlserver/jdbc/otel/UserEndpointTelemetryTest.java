@@ -1426,9 +1426,51 @@ class UserEndpointTelemetryTest {
             return metrics;
         }
 
+        void clear() {
+            requests.clear();
+        }
+
         @Override
         public void close() {
             server.stop(0);
+        }
+    }
+
+    @Test
+    void genericAttributeFiltersUseAndAndMissingAttributesDoNotMatch() throws Exception {
+        try (Collector collector = new Collector()) {
+            Properties options = collector.options(2);
+            options.setProperty("otelSpanAttributeFilters",
+                    "{mssql.statement.retry_count>=2,mssql.statement.outcome=failure}");
+            PerformanceLogCallback callback = provider().create(options);
+
+            Map<String, Object> matching = new java.util.LinkedHashMap<>();
+            matching.put("mssql.statement.retry_count", 2L);
+            matching.put("mssql.statement.outcome", "failure");
+            callback.publish(ConnectionEventFixture.withUserAttributes(
+                    ConnectionEventFixture.userEvent(PerformanceLogEvent.Type.START, 1, 0, 1,
+                            PerformanceActivity.STATEMENT_INVOCATION, true, 0, null), matching));
+            callback.publish(ConnectionEventFixture.withUserAttributes(
+                    ConnectionEventFixture.userEvent(PerformanceLogEvent.Type.END, 1, 0, 1,
+                            PerformanceActivity.STATEMENT_INVOCATION, true, 11,
+                            new SQLException("SECRET")), matching));
+            flush();
+            assertTrue(collector.body("/v1/traces").contains("mssql.driver.statement.execute"));
+
+            collector.clear();
+            Map<String, Object> below = new java.util.LinkedHashMap<>(matching);
+            below.put("mssql.statement.retry_count", 1L);
+            callback.publish(ConnectionEventFixture.withUserAttributes(
+                    ConnectionEventFixture.userEvent(PerformanceLogEvent.Type.START, 2, 0, 2,
+                            PerformanceActivity.STATEMENT_INVOCATION, true, 0, null), below));
+            callback.publish(ConnectionEventFixture.withUserAttributes(
+                    ConnectionEventFixture.userEvent(PerformanceLogEvent.Type.END, 2, 0, 2,
+                            PerformanceActivity.STATEMENT_INVOCATION, true, 11,
+                            new SQLException("SECRET")), below));
+            flush();
+            assertTrue(collector.body("/v1/traces").isEmpty());
+        } finally {
+            cleanup();
         }
     }
 }
