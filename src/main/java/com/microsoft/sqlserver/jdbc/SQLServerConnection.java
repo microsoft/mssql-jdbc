@@ -3960,11 +3960,12 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
             }
         }
 
-        // Apply the defaultTransactionIsolation connection property if set.
-        // This log block helps confirm from the logs what isolation level was requested during the handshake.
+        // Recovery restores the server's current isolation, including changes made through SQL.
+        // Reapplying the configured default here would overwrite that recovered session state.
         String defaultTxnIsolationProperty = SQLServerDriverStringProperty.DEFAULT_TRANSACTION_ISOLATION.toString();
         String defaultTxnIsolationValue = activeConnectionProperties.getProperty(defaultTxnIsolationProperty);
-        if (null != defaultTxnIsolationValue && !defaultTxnIsolationValue.isEmpty()) {
+        if (!sessionRecovery.isReconnectRunning() && null != defaultTxnIsolationValue
+                && !defaultTxnIsolationValue.isEmpty()) {
             int levelNum = mapTransactionIsolationName(defaultTxnIsolationValue);
             if (levelNum == -1) {
                 // This shouldn't happen as it was validated in connectInternal,

@@ -49,6 +49,11 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/)
 
 ### Fixed
 
+- **Preserve Active Transaction Isolation During Idle Connection Recovery**
+  - **What was fixed**: Stopped reapplying `defaultTransactionIsolation` after the server restores a recovered session.
+  - **Who benefits**: Applications that change isolation through JDBC or SQL before an idle connection failure, including pooled borrowers.
+  - **Impact**: Recovery preserves the active server isolation level; initial connections and pooled checkouts still apply the configured default.
+
 - **Prevent Silent Loss of Trailing SQL in Bulk Copy Batch Inserts** [#3037](https://github.com/microsoft/mssql-jdbc/pull/3037)
   - **What was fixed**: Detected query hints, additional `VALUES` tuples, and other meaningful SQL after the first values tuple and persistently routed those statements through normal batch execution.
   - **Who benefits**: Applications using `useBulkCopyForBatchInsert=true` with query hints, multi-row inserts, or trailing comments.

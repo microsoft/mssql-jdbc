@@ -31,6 +31,7 @@ import static org.mockito.Mockito.when;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.sql.Connection;
 import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
@@ -73,6 +74,34 @@ public class SQLServerConnectionUnitTest {
 
     SQLServerConnection mockConnection;
     Logger mockLogger;
+
+    @Test
+    public void testConfiguredIsolationIsNotReappliedDuringRecovery() throws Exception {
+        SQLServerConnection connection = spy(new SQLServerConnection("isolation recovery test"));
+        connection.activeConnectionProperties = new Properties();
+        connection.activeConnectionProperties.setProperty("defaultTransactionIsolation", "SERIALIZABLE");
+        doNothing().when(connection).setTransactionIsolation(anyInt());
+
+        IdleConnectionResiliency recovery = mock(IdleConnectionResiliency.class);
+        Field recoveryField = SQLServerConnection.class.getDeclaredField("sessionRecovery");
+        recoveryField.setAccessible(true);
+        recoveryField.set(connection, recovery);
+        Method setSessionProperties = SQLServerConnection.class.getDeclaredMethod("setSessionProperties");
+        setSessionProperties.setAccessible(true);
+
+        // Initial login and checkout still apply the configured default.
+        setSessionProperties.invoke(connection);
+        verify(connection).setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
+
+        when(recovery.isReconnectRunning()).thenReturn(true);
+        setSessionProperties.invoke(connection);
+        setSessionProperties.invoke(connection);
+        verify(connection, times(1)).setTransactionIsolation(anyInt());
+
+        when(recovery.isReconnectRunning()).thenReturn(false);
+        setSessionProperties.invoke(connection);
+        verify(connection, times(2)).setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
+    }
 
     /*
      * Regression tests for issue #2999: a transient Managed Identity credential retrieval failure must not become
