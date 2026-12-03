@@ -98,7 +98,6 @@ import mssql.googlecode.concurrentlinkedhashmap.EvictionListener;
 public class SQLServerConnection implements ISQLServerConnection, java.io.Serializable {
 
     private static final int MAX_FEATURE_EXT_ACK_DATA_LENGTH = 1024 * 1024;
-    private static final int MAX_SMALL_FEATURE_EXT_ACK_DATA_LENGTH = 4;
 
     /**
      * Always refresh SerialVersionUID when prompted
@@ -7371,7 +7370,7 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
             case TDS.TDS_FEATURE_EXT_UTF8SUPPORT:
             case TDS.TDS_FEATURE_EXT_AZURESQLDNSCACHING:
             case TDS.TDS_FEATURE_EXT_USERAGENT:
-                return MAX_SMALL_FEATURE_EXT_ACK_DATA_LENGTH;
+                return 4;
             default:
                 // Session recovery state and the Always Encrypted enclave type are variable length.
                 return MAX_FEATURE_EXT_ACK_DATA_LENGTH;

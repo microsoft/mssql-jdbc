@@ -92,7 +92,7 @@ class IdleConnectionResiliency {
     void parseInitialSessionStateData(byte[] data, byte[][] sessionStateInitial) throws SQLServerException {
         int bytesRead = 0;
 
-        // Contains StateId, StateLen, StateValue
+        // The outer FEATUREEXTACK length check does not validate each StateId, StateLen, StateValue record.
         while (bytesRead < data.length) {
             if (data.length - bytesRead < 2)
                 connection.throwInvalidTDS();
