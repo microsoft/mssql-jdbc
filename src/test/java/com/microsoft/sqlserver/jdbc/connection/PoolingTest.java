@@ -24,6 +24,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import com.microsoft.sqlserver.jdbc.ISQLServerConnection;
@@ -102,6 +103,59 @@ public class PoolingTest extends AbstractTest {
             if (null != pc) {
                 pc.close();
             }
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"1, 0", "2, 0", "4, 0", "8, 0", "1, 1", "2, 1", "4, 1", "8, 1"})
+    public void testPooledConnectionResetsTransactionIsolation(int previousLevel, int retryCount) throws SQLException {
+        SQLServerConnectionPoolDataSource ds = new SQLServerConnectionPoolDataSource();
+        ds.setURL(TestUtils.addOrOverrideProperty(connectionString, "defaultTransactionIsolation", ""));
+        ds.setConnectRetryCount(retryCount);
+        PooledConnection pooled = ds.getPooledConnection();
+        try {
+            for (int i = 0; i < 3; i++) {
+                try (Connection first = pooled.getConnection()) {
+                    first.setTransactionIsolation(previousLevel);
+                    assertTransactionIsolation(first, previousLevel);
+                }
+                try (Connection second = pooled.getConnection()) {
+                    assertTransactionIsolation(second, Connection.TRANSACTION_READ_COMMITTED);
+                }
+            }
+        } finally {
+            pooled.close();
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"'', 2", "READ_UNCOMMITTED, 1", "READ_COMMITTED, 2", "REPEATABLE_READ, 4", "SERIALIZABLE, 8"})
+    public void testPooledConnectionResetsSqlTransactionIsolation(String defaultLevel,
+            int expectedLevel) throws SQLException {
+        SQLServerConnectionPoolDataSource ds = new SQLServerConnectionPoolDataSource();
+        ds.setURL(TestUtils.addOrOverrideProperty(connectionString, "defaultTransactionIsolation", defaultLevel));
+        PooledConnection pooled = ds.getPooledConnection();
+        try {
+            try (Connection first = pooled.getConnection(); Statement stmt = first.createStatement()) {
+                assertTransactionIsolation(first, expectedLevel);
+                // Raw SQL changes the server state without updating the driver's cached isolation level.
+                stmt.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE");
+            }
+            try (Connection second = pooled.getConnection()) {
+                assertTransactionIsolation(second, expectedLevel);
+            }
+        } finally {
+            pooled.close();
+        }
+    }
+
+    private static void assertTransactionIsolation(Connection con, int expectedLevel) throws SQLException {
+        assertEquals(expectedLevel, con.getTransactionIsolation());
+        try (Statement stmt = con.createStatement(); ResultSet rs = stmt
+                .executeQuery("SELECT CASE transaction_isolation_level WHEN 1 THEN 1 WHEN 2 THEN 2 WHEN 3 THEN 4 "
+                        + "WHEN 4 THEN 8 WHEN 5 THEN 4096 END FROM sys.dm_exec_sessions WHERE session_id = @@SPID")) {
+            assertTrue(rs.next());
+            assertEquals(expectedLevel, rs.getInt(1), "Server isolation must match the driver's reported level");
         }
     }
 

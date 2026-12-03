@@ -2348,7 +2348,7 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
             bulkCopyOperationCache.clear();
         }
 
-        setSessionProperties();        
+        setSessionProperties(true);
     }
 
     /**
@@ -3904,7 +3904,7 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
             }
 
             state = State.OPENED;
-            setSessionProperties();
+            setSessionProperties(false);
             
             // Socket timeout is bounded by loginTimeout during the login phase.
             // Reset socket timeout back to the original value.
@@ -3927,7 +3927,7 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
         return this;
     }
 
-    private void setSessionProperties() throws SQLServerException {
+    private void setSessionProperties(boolean pooledConnectionReset) throws SQLServerException {
         // check QUOTED_IDENTIFIER property
         String quotedIdentifierProperty = SQLServerDriverStringProperty.QUOTED_IDENTIFIER.toString();
         String quotedIdentifierValue = activeConnectionProperties.getProperty(quotedIdentifierProperty);
@@ -3979,6 +3979,9 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
                         new Object[] {toString(), defaultTxnIsolationValue, levelNum});
             }
             setTransactionIsolation(levelNum);
+        } else if (pooledConnectionReset) {
+            // SQL Server's session reset does not restore the transaction isolation level.
+            setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
         }
     }
 
@@ -6642,7 +6645,10 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
                 setLanguageName(tdsReader.readUnicodeString(tdsReader.readUnsignedByte()));
                 break;
             case ENVCHANGE_RESET_COMPLETE:
-                sessionRecovery.getSessionStateTable().reset();
+                // Recovery state is not allocated when connectRetryCount is zero.
+                if (null != sessionRecovery.getSessionStateTable()) {
+                    sessionRecovery.getSessionStateTable().reset();
+                }
                 break;
             // Skip unsupported, ENVCHANGES
             case ENVCHANGE_CHARSET:

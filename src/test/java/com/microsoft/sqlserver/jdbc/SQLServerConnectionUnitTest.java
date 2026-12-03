@@ -31,6 +31,7 @@ import static org.mockito.Mockito.when;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.sql.Connection;
 import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
@@ -73,6 +74,62 @@ public class SQLServerConnectionUnitTest {
 
     SQLServerConnection mockConnection;
     Logger mockLogger;
+
+    @Test
+    void testPooledResetExplicitlyRestoresDefaultIsolation() throws Exception {
+        SQLServerConnection con = pooledResetConnection(new Properties());
+        con.resetPooledConnection();
+        verify(con).setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+    }
+
+    @Test
+    void testPooledResetHonorsConfiguredIsolation() throws Exception {
+        Properties properties = new Properties();
+        properties.setProperty("defaultTransactionIsolation", "SERIALIZABLE");
+        SQLServerConnection con = pooledResetConnection(properties);
+        con.resetPooledConnection();
+        verify(con).setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
+        verify(con, never()).setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+    }
+
+    @Test
+    void testPooledResetPropagatesIsolationFailure() throws Exception {
+        SQLServerConnection con = pooledResetConnection(new Properties());
+        SQLServerException failure = new SQLServerException("Isolation reset failed", null);
+        doThrow(failure).when(con).setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+        assertSame(failure, assertThrows(SQLServerException.class, con::resetPooledConnection));
+    }
+
+    private SQLServerConnection pooledResetConnection(Properties properties) throws Exception {
+        SQLServerConnection con = spy(new SQLServerConnection("test"));
+        setConnectionField(con, "tdsChannel", mock(TDSChannel.class));
+        con.activeConnectionProperties = properties;
+        doNothing().when(con).setTransactionIsolation(anyInt());
+        return con;
+    }
+
+    @Test
+    void testResetAcknowledgmentWithoutRecoveryState() throws Exception {
+        assertResetAcknowledgment(null);
+    }
+
+    @Test
+    void testResetAcknowledgmentClearsRecoveryState() throws Exception {
+        SessionStateTable stateTable = mock(SessionStateTable.class);
+        assertResetAcknowledgment(stateTable);
+        verify(stateTable).reset();
+    }
+
+    private void assertResetAcknowledgment(SessionStateTable stateTable) throws Exception {
+        SQLServerConnection con = new SQLServerConnection("test");
+        IdleConnectionResiliency recovery = mock(IdleConnectionResiliency.class);
+        when(recovery.getSessionStateTable()).thenReturn(stateTable);
+        setConnectionField(con, "sessionRecovery", recovery);
+        TDSReader reader = mock(TDSReader.class);
+        when(reader.readUnsignedByte()).thenReturn(0xE3, 18);
+        when(reader.readUnsignedShort()).thenReturn(1);
+        con.processEnvChange(reader);
+    }
 
     /*
      * Regression tests for issue #2999: a transient Managed Identity credential retrieval failure must not become
