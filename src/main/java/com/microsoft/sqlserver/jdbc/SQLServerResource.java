@@ -252,6 +252,12 @@ public final class SQLServerResource extends ListResourceBundle {
         {"R_AADSecurePrincipalIdPropertyDescription", "The Application Id of a registered application which has been granted permission to the database connected."},
         {"R_AADSecurePrincipalSecretPropertyDescription", "A Secret defined for a registered application which has been granted permission to the database connected."},
         {"R_accessTokenCallbackClassPropertyDescription", "The class to instantiate as the SQLServerAccessTokenCallback for acquiring tokens."},
+        {"R_invalidUserOtelConfiguration", "Invalid user telemetry configuration."},
+        {"R_otelEndpointPropertyDescription", "Optional HTTP or HTTPS user telemetry endpoint, without credentials, query, or fragment. Enables automatic per-connection routing through an installed telemetry provider."},
+        {"R_otelAccessTokenCallbackPropertyDescription", "Optional SQLServerAccessTokenCallback class name for user telemetry authentication. Does not enable export without otelEndpoint."},
+        {"R_otelLogLevelPropertyDescription", "User telemetry level: 0 (default) metrics only; 1 metrics and failed-root connection/statement trees; 2 metrics and all trees."},
+        {"R_otelConnectionSpanDurationThresholdPropertyDescription", "Optional nonnegative decimal seconds. Export connection trees only when root duration is strictly greater; absent means no duration filtering. Metrics are unaffected."},
+        {"R_otelStatementSpanDurationThresholdPropertyDescription", "Optional nonnegative decimal seconds. Export statement trees only when root duration is strictly greater; absent means no duration filtering. Metrics are unaffected."},
         {"R_accessTokenCallbackPropertyDescription", "A SQLServerAccessTokenCallback object which is used to call a callback method to return an access token."},
         {"R_quotedIdentifierPropertyDescription", "Indicates whether quotedIdentifier property is set."},
         {"R_concatNullYieldsNullPropertyDescription", "Indicates whether concatNullYieldsNull property is set."},
@@ -603,7 +609,7 @@ public final class SQLServerResource extends ListResourceBundle {
         {"R_vectorNotSupported", "Vector type is not supported by the server. Enable vector support by setting the vectorTypeSupport connection property."},
         {"R_float16VectorNotSupported", "FLOAT16 vector type is not supported by the server. The server only supports FLOAT32 vectors (vector version 1)."},
         {"R_severeError", "A severe error occurred on the current command.  The results, if any, should be discarded."},
-           
+        {"R_otelSpanAttributeFiltersPropertyDescription", "Comma-separated root span attribute filters in braces, for example {mssql.statement.retry_count>=2,mssql.statement.outcome=failure}. Numeric attributes support comparisons; string and boolean attributes support exact equality and inequality."},
     };
 }
 // @formatter:on
