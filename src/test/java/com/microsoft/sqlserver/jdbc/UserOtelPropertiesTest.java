@@ -23,7 +23,8 @@ class UserOtelPropertiesTest {
             names.add(info.name);
         }
         assertTrue(names.containsAll(Arrays.asList("otelEndpoint", "otelAccessTokenCallback", "otelLogLevel",
-                "otelConnectionSpanDurationThreshold", "otelStatementSpanDurationThreshold", "otelSpanAttributeFilters")));
+                "otelConnectionSpanDurationThreshold", "otelStatementSpanDurationThreshold", "otelSpanAttributeFilters",
+                "otelTelemetryFailOnError")));
         assertFalse(names.contains("otelAccessTokenCallbackClass"));
     }
 
@@ -35,11 +36,12 @@ class UserOtelPropertiesTest {
                 {"otelLogLevel", "-1"}, {"otelLogLevel", "NaN"}, {"otelConnectionSpanDurationThreshold", "-1"},
                 {"otelConnectionSpanDurationThreshold", "NaN"}, {"otelConnectionSpanDurationThreshold", "Infinity"},
                 {"otelStatementSpanDurationThreshold", "9223372036.854775808"},
-                {"otelStatementSpanDurationThreshold", "1e1000"}, {"otelAccessTokenCallback", "not a class"}};
+                                {"otelStatementSpanDurationThreshold", "1e1000"}, {"otelAccessTokenCallback", "not a class"}};
         for (String[] option : invalid) {
             SQLServerException error = assertThrows(SQLServerException.class,
                     () -> new SQLServerDriver().connect(
-                            "jdbc:sqlserver://localhost;" + option[0] + "=" + option[1],
+                            "jdbc:sqlserver://localhost;otelTelemetryFailOnError=true;loginTimeout=INVALID;"
+                                    + option[0] + "=" + option[1],
                             new Properties()));
             assertEquals("Invalid user telemetry configuration.", error.getMessage(), option[0]);
             assertNull(error.getCause());
@@ -50,7 +52,8 @@ class UserOtelPropertiesTest {
         for (String[] option : invalidSpanFilters) {
             SQLServerException error = assertThrows(SQLServerException.class,
                     () -> new SQLServerDriver().connect(
-                            "jdbc:sqlserver://localhost;" + option[0] + "=" + option[1],
+                            "jdbc:sqlserver://localhost;otelTelemetryFailOnError=true;loginTimeout=INVALID;"
+                                    + option[0] + "=" + option[1],
                             new Properties()));
             assertEquals("Invalid user telemetry configuration.", error.getMessage(), option[0]);
             assertNull(error.getCause());
@@ -68,5 +71,8 @@ class UserOtelPropertiesTest {
             ds.getClass().getMethod("setOtel" + suffix, String.class).invoke(ds, value);
             assertEquals(value, ds.getClass().getMethod("getOtel" + suffix).invoke(ds));
         }
+        assertFalse((Boolean) ds.getClass().getMethod("getOtelTelemetryFailOnError").invoke(ds));
+        ds.getClass().getMethod("setOtelTelemetryFailOnError", boolean.class).invoke(ds, true);
+        assertTrue((Boolean) ds.getClass().getMethod("getOtelTelemetryFailOnError").invoke(ds));
     }
 }

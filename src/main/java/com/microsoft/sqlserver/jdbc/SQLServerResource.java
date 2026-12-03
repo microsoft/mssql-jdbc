@@ -248,6 +248,8 @@ public final class SQLServerResource extends ListResourceBundle {
         {"R_AADSecurePrincipalSecretPropertyDescription", "A Secret defined for a registered application which has been granted permission to the database connected."},
         {"R_accessTokenCallbackClassPropertyDescription", "The class to instantiate as the SQLServerAccessTokenCallback for acquiring tokens."},
         {"R_invalidUserOtelConfiguration", "Invalid user telemetry configuration."},
+        {"R_otelTelemetryFailOnError", "OpenTelemetry setup failed; see JDBC telemetry diagnostics."},
+        {"R_otelTelemetryFailOnErrorPropertyDescription", "Whether user telemetry setup failures prevent SQL connection setup. Default false: disable failed telemetry and continue SQL operations."},
         {"R_otelEndpointPropertyDescription", "Optional HTTP or HTTPS user telemetry endpoint, without credentials, query, or fragment. Enables automatic per-connection routing through an installed telemetry provider."},
         {"R_otelAccessTokenCallbackPropertyDescription", "Optional SQLServerAccessTokenCallback class name for user telemetry authentication. Does not enable export without otelEndpoint."},
         {"R_otelLogLevelPropertyDescription", "User telemetry level: 0 (default) metrics only; 1 metrics and failed-root connection/statement trees; 2 metrics and all trees."},

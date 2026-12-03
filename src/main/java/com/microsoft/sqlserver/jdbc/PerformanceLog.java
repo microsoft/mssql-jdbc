@@ -8,7 +8,6 @@ package com.microsoft.sqlserver.jdbc;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Properties;
-import java.util.ServiceConfigurationError;
 import java.util.UUID;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -301,7 +300,8 @@ class PerformanceLog {
             if (callback != null) {
                 try {
                     callback.publish(event);
-                } catch (Exception | LinkageError | ServiceConfigurationError e) {
+                } catch (Throwable e) {
+                    rethrowFatalTelemetryError(e);
                     // Isolate each route independently; application failures must not suppress endpoint events.
                     logCallbackFailure();
                 }
@@ -377,7 +377,8 @@ class PerformanceLog {
                     } else {
                         callback.publish(activity, connectionId, statementId, duration, exception);
                     }
-                } catch (Exception | LinkageError | ServiceConfigurationError e) {
+                } catch (Throwable e) {
+                    rethrowFatalTelemetryError(e);
                     logCallbackFailure();
                 } finally {
                     currentApplicationName.remove();
@@ -401,8 +402,22 @@ class PerformanceLog {
     }
 
     private static void logCallbackFailure() {
-        if (perfLoggerConnection.isLoggable(Level.FINE)) {
-            perfLoggerConnection.fine("Performance callback failed; SQL operation is unaffected.");
+        try {
+            if (perfLoggerConnection.isLoggable(Level.SEVERE)) {
+                perfLoggerConnection.severe("Performance callback failed; SQL operation is unaffected.");
+            }
+        } catch (Throwable failure) {
+            rethrowFatalTelemetryError(failure);
+            // Logging handlers are application code too; their failures must remain isolated.
+        }
+    }
+
+    private static void rethrowFatalTelemetryError(Throwable failure) {
+        if (failure instanceof VirtualMachineError) {
+            throw (VirtualMachineError) failure;
+        }
+        if (failure instanceof ThreadDeath) {
+            throw (ThreadDeath) failure;
         }
     }
 

@@ -788,7 +788,8 @@ enum SQLServerDriverBooleanProperty {
     IGNORE_OFFSET_ON_DATE_TIME_OFFSET_CONVERSION("ignoreOffsetOnDateTimeOffsetConversion", false),
     USE_DEFAULT_JAAS_CONFIG("useDefaultJaasConfig", false),
     USE_DEFAULT_GSS_CREDENTIAL("useDefaultGSSCredential", false),
-    CALC_BIG_DECIMAL_PRECISION("calcBigDecimalPrecision", false);
+    CALC_BIG_DECIMAL_PRECISION("calcBigDecimalPrecision", false),
+    OTEL_TELEMETRY_FAIL_ON_ERROR("otelTelemetryFailOnError", false);
 
     private final String name;
     private final boolean defaultValue;
@@ -1021,6 +1022,9 @@ public final class SQLServerDriver implements java.sql.Driver {
                     SQLServerDriverStringProperty.OTEL_STATEMENT_SPAN_DURATION_THRESHOLD.toString(), null, false, null),
             new SQLServerDriverPropertyInfo(
                     SQLServerDriverStringProperty.OTEL_SPAN_ATTRIBUTE_FILTERS.toString(), null, false, null),
+            new SQLServerDriverPropertyInfo(SQLServerDriverBooleanProperty.OTEL_TELEMETRY_FAIL_ON_ERROR.toString(),
+                    Boolean.toString(SQLServerDriverBooleanProperty.OTEL_TELEMETRY_FAIL_ON_ERROR.getDefaultValue()),
+                    false, TRUE_FALSE),
             new SQLServerDriverPropertyInfo(SQLServerDriverStringProperty.RETRY_EXEC.toString(),
                     SQLServerDriverStringProperty.RETRY_EXEC.getDefaultValue(), false, null),
             new SQLServerDriverPropertyInfo(SQLServerDriverStringProperty.RETRY_CONN.toString(),

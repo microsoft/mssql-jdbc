@@ -12,7 +12,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.ServiceConfigurationError;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -364,8 +363,8 @@ public final class OpenTelemetryConnectionCallback implements PerformanceLogCall
     }
 
     private void recordPerformanceMetrics(PerformanceLogEvent event) {
+        PerformanceActivityMetrics current = performanceMetrics;
         try {
-            PerformanceActivityMetrics current = performanceMetrics;
             if (current == null) {
                 synchronized (this) {
                     current = performanceMetrics;
@@ -376,7 +375,13 @@ public final class OpenTelemetryConnectionCallback implements PerformanceLogCall
                 }
             }
             current.record(event, this);
-        } catch (RuntimeException | LinkageError | ServiceConfigurationError e) {
+        } catch (Throwable e) {
+            TelemetryFailureLogger.rethrowFatal(e);
+            if (current == null) {
+                TelemetryFailureLogger.severe("performance metric SDK initialization", e);
+            } else {
+                TelemetryFailureLogger.warning("performance metric recording", e);
+            }
             // Metric SDK failures never suppress span admission or affect the SQL operation.
             performanceMetrics = null;
         }
@@ -414,7 +419,9 @@ public final class OpenTelemetryConnectionCallback implements PerformanceLogCall
                     // Keep user-injected clocks outside every lock, including during expiry and shutdown.
                     long now = nanoClock.getAsLong();
                     process(envelope, now);
-                } catch (RuntimeException | LinkageError | ServiceConfigurationError e) {
+                } catch (Throwable e) {
+                    TelemetryFailureLogger.rethrowFatal(e);
+                    TelemetryFailureLogger.warning("event ingestion", e);
                     loseEvent();
                     synchronized (lock) {
                         invalidateLostTrees();
@@ -980,7 +987,13 @@ public final class OpenTelemetryConnectionCallback implements PerformanceLogCall
                 if (open != null) {
                     export(open);
                 }
-            } catch (RuntimeException | LinkageError | ServiceConfigurationError e) {
+            } catch (Throwable e) {
+                TelemetryFailureLogger.rethrowFatal(e);
+                if (open != null && tracer == null) {
+                    TelemetryFailureLogger.severe("trace SDK initialization", e);
+                } else {
+                    TelemetryFailureLogger.warning("tree export", e);
+                }
                 // Never surface SDK/exporter failures or their potentially sensitive messages to JDBC callers.
                 synchronized (lock) {
                     droppedOpens++;
@@ -1007,32 +1020,39 @@ public final class OpenTelemetryConnectionCallback implements PerformanceLogCall
                 LongCounter timeoutCounter = telemetry.getMeter(SCOPE)
                         .counterBuilder("mssql.driver.connection.timeout.count").build();
                 counters = new Counters(failureCounter, timeoutCounter);
-            } catch (RuntimeException | LinkageError | ServiceConfigurationError e) {
+            } catch (Throwable e) {
+                TelemetryFailureLogger.rethrowFatal(e);
+                TelemetryFailureLogger.severe("counter SDK initialization", e);
                 return false;
             }
         }
         Counters current = counters;
         try {
             current.failures.add(failures);
-        } catch (RuntimeException | LinkageError | ServiceConfigurationError e) {
+        } catch (Throwable e) {
+            TelemetryFailureLogger.rethrowFatal(e);
+            TelemetryFailureLogger.warning("failure counter recording", e);
             // Do not retry an ambiguous recording result, but allow the independent timeout count to proceed.
             counters = null;
         }
         if (timeouts != 0) {
             try {
                 current.timeouts.add(timeouts);
-            } catch (RuntimeException | LinkageError | ServiceConfigurationError e) {
+            } catch (Throwable e) {
+                TelemetryFailureLogger.rethrowFatal(e);
+                TelemetryFailureLogger.warning("timeout counter recording", e);
                 counters = null;
             }
         }
         return true;
     }
 
-    private void export(Open open) {
+    private void export(Open open) throws Throwable {
         if (tracer == null) {
             tracer = telemetry.getTracer(SCOPE);
         }
         Map<Long, Span> spans = new LinkedHashMap<>();
+        Throwable failure = null;
         try {
             for (Node node : open.nodes.values()) {
                 if (abort) {
@@ -1071,23 +1091,22 @@ public final class OpenTelemetryConnectionCallback implements PerformanceLogCall
         } finally {
             // End children first. Even a throwing processor must not strand the other spans in this tree.
             Deque<Node> reverse = new ArrayDeque<>(open.nodes.values());
-            Throwable failure = null;
             while (!reverse.isEmpty()) {
                 Node node = reverse.removeLast();
                 Span span = spans.get(node.id);
                 if (span != null) {
                     try {
                         span.end(node.end, TimeUnit.NANOSECONDS);
-                    } catch (RuntimeException | LinkageError | ServiceConfigurationError e) {
+                    } catch (Throwable e) {
+                        TelemetryFailureLogger.rethrowFatal(e);
+                        TelemetryFailureLogger.warning("span completion", e);
                         failure = e;
                     }
                 }
             }
-            if (failure instanceof RuntimeException) {
-                throw (RuntimeException) failure;
-            } else if (failure instanceof Error) {
-                throw (Error) failure;
-            }
+        }
+        if (failure != null) {
+            throw failure;
         }
     }
 

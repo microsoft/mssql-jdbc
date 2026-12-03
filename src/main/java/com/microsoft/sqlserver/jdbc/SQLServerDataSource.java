@@ -1711,6 +1711,29 @@ public class SQLServerDataSource
     }
 
     /**
+     * Sets whether user telemetry configuration or provider setup failures prevent connection setup. The default,
+     * false, disables failed telemetry without changing SQL behavior. True waits for bounded SDK initialization;
+     * asynchronous delivery failures are reported through logging and the provider's explicit flush API.
+     *
+     * @param failOnError
+     *        true to surface telemetry setup failures, false to continue without telemetry
+     */
+    public void setOtelTelemetryFailOnError(boolean failOnError) {
+        setBooleanProperty(connectionProps,
+                SQLServerDriverBooleanProperty.OTEL_TELEMETRY_FAIL_ON_ERROR.toString(), failOnError);
+    }
+
+    /**
+     * Returns whether telemetry setup failures prevent connection setup.
+     *
+     * @return configured setting, or false by default
+     */
+    public boolean getOtelTelemetryFailOnError() {
+        return getBooleanProperty(connectionProps,
+                SQLServerDriverBooleanProperty.OTEL_TELEMETRY_FAIL_ON_ERROR.toString(), false);
+    }
+
+    /**
      * Sets a property string value.
      *
      * @param props

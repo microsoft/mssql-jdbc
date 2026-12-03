@@ -269,9 +269,8 @@ class UserEndpointTelemetryTest {
             assertEquals(2, collector.requests.size());
             PerMessageTokenCallback.fail = true;
             tree(callback, 2, true, true, 10);
-            // Flush waits for export attempts, not delivery: the SDK metric reader completes successfully even
-            // when its exporter returns failure. Verify fail-closed authentication at the HTTP boundary instead.
-            flush();
+            // The delivery error is observable through the explicit lifecycle API, never through SQL execution.
+            assertFalse(UserEndpointTelemetryProvider.forceFlush(WAIT));
             assertEquals(2, collector.requests.size(), "Neither signal may use stale or anonymous credentials");
             assertEquals(3, PerMessageTokenCallback.calls.get(), "Failed callback is backed off across both signals");
         } finally {
@@ -423,7 +422,7 @@ class UserEndpointTelemetryTest {
             java.util.concurrent.CompletableFuture<Void> flushing = java.util.concurrent.CompletableFuture
                     .runAsync(() -> {
                         try {
-                            flush();
+                            assertFalse(UserEndpointTelemetryProvider.forceFlush(WAIT));
                         } catch (Exception e) {
                             throw new RuntimeException(e);
                         }

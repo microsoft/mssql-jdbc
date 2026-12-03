@@ -10,13 +10,16 @@ import java.net.URISyntaxException;
 import java.util.HashSet;
 import java.util.Properties;
 import java.util.Set;
-import java.util.ServiceConfigurationError;
 import java.util.ServiceLoader;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 
 /** Validates only user telemetry options; never retains SQL credentials or initializes an SDK. */
 final class UserOtelConfiguration {
     private UserOtelConfiguration() {}
+
+    private static final Logger OTEL_LOGGER = Logger.getLogger("com.microsoft.sqlserver.jdbc.PerformanceMetrics.UserOtel");
 
     static Properties validate(Properties properties) throws SQLServerException {
         Properties options = new Properties();
@@ -51,6 +54,13 @@ final class UserOtelConfiguration {
             threshold(properties, options, SQLServerDriverStringProperty.OTEL_CONNECTION_SPAN_DURATION_THRESHOLD);
             threshold(properties, options, SQLServerDriverStringProperty.OTEL_STATEMENT_SPAN_DURATION_THRESHOLD);
             attributeFilters(properties, options);
+            String failName = SQLServerDriverBooleanProperty.OTEL_TELEMETRY_FAIL_ON_ERROR.toString();
+            String failText = properties.getProperty(failName, Boolean.toString(
+                    SQLServerDriverBooleanProperty.OTEL_TELEMETRY_FAIL_ON_ERROR.getDefaultValue())).trim();
+            if (!"true".equalsIgnoreCase(failText) && !"false".equalsIgnoreCase(failText)) {
+                throw new IllegalArgumentException();
+            }
+            options.setProperty(failName, Boolean.toString(Boolean.parseBoolean(failText)));
         } catch (IllegalArgumentException | ArithmeticException | URISyntaxException e) {
             // Neither the value nor the cause is safe to include in diagnostics.
             SQLServerException.makeFromDriverError(null, null,
@@ -131,25 +141,65 @@ final class UserOtelConfiguration {
     }
 
     static PerformanceLog.Registration create(Properties properties) throws SQLServerException {
-        // Avoid allocating options or loading ServiceLoader/SDK classes on the normal non-opt-in path.
-        if (!isConfigured(properties)) {
-            return null;
-        }
-        Properties options = validate(properties);
-        if (!options.containsKey(SQLServerDriverStringProperty.OTEL_ENDPOINT.toString())) {
-            return null;
-        }
+        // Only explicit true opts into failing SQL setup. Invalid policy values fail open as well.
+        boolean failOnError = properties != null && "true".equalsIgnoreCase(
+                properties.getProperty("otelTelemetryFailOnError", "false").trim());
         try {
+            if (!isConfigured(properties)) {
+                return null;
+            }
+            Properties options = validate(properties);
+            if (!options.containsKey(SQLServerDriverStringProperty.OTEL_ENDPOINT.toString())) {
+                return null;
+            }
             for (UserOtelTelemetryProvider provider : ServiceLoader.load(UserOtelTelemetryProvider.class)) {
                 PerformanceLogCallback callback = provider.create((Properties) options.clone());
                 if (callback != null) {
                     return new PerformanceLog.Registration(callback, false);
                 }
             }
-        } catch (Exception | LinkageError | ServiceConfigurationError e) {
-            // Optional instrumentation is fail-open. Do not log provider messages or configuration.
+            logTelemetryFailure("no usable provider", null);
+            if (failOnError) {
+                telemetryFailure();
+            }
+        } catch (Throwable failure) {
+            if (failure instanceof VirtualMachineError) {
+                throw (VirtualMachineError) failure;
+            }
+            if (failure instanceof ThreadDeath) {
+                throw (ThreadDeath) failure;
+            }
+            logTelemetryFailure("configuration or provider initialization failed", failure);
+            if (failOnError) {
+                if (failure instanceof SQLServerException) {
+                    throw (SQLServerException) failure;
+                }
+                telemetryFailure();
+            }
         }
         return null;
+    }
+
+    private static void telemetryFailure() throws SQLServerException {
+        SQLServerException.makeFromDriverError(null, null,
+                SQLServerException.getErrString("R_otelTelemetryFailOnError"), null, false);
+    }
+
+    private static void logTelemetryFailure(String stage, Throwable failure) {
+        try {
+            if (OTEL_LOGGER.isLoggable(Level.SEVERE)) {
+                // Never attach an exception, its message, or configuration to a LogRecord.
+                OTEL_LOGGER.log(Level.SEVERE, "OpenTelemetry unavailable: " + stage);
+            }
+        } catch (Throwable loggingFailure) {
+            if (loggingFailure instanceof VirtualMachineError) {
+                throw (VirtualMachineError) loggingFailure;
+            }
+            if (loggingFailure instanceof ThreadDeath) {
+                throw (ThreadDeath) loggingFailure;
+            }
+            // A user logging handler must not break SQL while reporting an instrumentation failure.
+        }
     }
 
     private static boolean isConfigured(Properties properties) {
@@ -158,7 +208,8 @@ final class UserOtelConfiguration {
                 || properties.getProperty("otelLogLevel") != null
                 || properties.getProperty("otelConnectionSpanDurationThreshold") != null
                 || properties.getProperty("otelStatementSpanDurationThreshold") != null
-                || properties.getProperty("otelSpanAttributeFilters") != null);
+                || properties.getProperty("otelSpanAttributeFilters") != null
+                || properties.getProperty("otelTelemetryFailOnError") != null);
     }
 
     private static Set<String> numericFilterAttributes() {

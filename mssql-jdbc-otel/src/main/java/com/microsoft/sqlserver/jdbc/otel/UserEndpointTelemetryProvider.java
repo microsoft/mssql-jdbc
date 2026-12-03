@@ -16,7 +16,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
-import java.util.ServiceConfigurationError;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
@@ -104,8 +103,17 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
                     }
                 }
             }
+            if (route.failOnError) {
+                current.initialize(route);
+            }
             return new Callback(current, route);
-        } catch (RuntimeException | LinkageError | ServiceConfigurationError e) {
+        } catch (Throwable e) {
+            TelemetryFailureLogger.rethrowFatal(e);
+            if (options != null && Boolean.parseBoolean(options.getProperty("otelTelemetryFailOnError", "false"))) {
+                TelemetryFailureLogger.severe("provider route initialization", e);
+                throw new IllegalStateException("OpenTelemetry setup failed");
+            }
+            TelemetryFailureLogger.severe("provider route initialization", e);
             return null;
         }
     }
@@ -174,6 +182,7 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
         final BigDecimal statementThreshold;
         final long id = ROUTES.incrementAndGet();
         final List<SpanAttributeFilter> spanAttributeFilters;
+        final boolean failOnError;
 
         Options(Properties options) {
             ClassLoader loader = Thread.currentThread().getContextClassLoader();
@@ -186,6 +195,7 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
             connectionThreshold = threshold(options, "otelConnectionSpanDurationThreshold");
             statementThreshold = threshold(options, "otelStatementSpanDurationThreshold");
             spanAttributeFilters = parseSpanAttributeFilters(options);
+            failOnError = Boolean.parseBoolean(options.getProperty("otelTelemetryFailOnError", "false"));
         }
 
         private static BigDecimal threshold(Properties options, String key) {
@@ -304,8 +314,10 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
                 boolean rootStart = event.getParentScopeId() == 0 && event.getType() == PerformanceLogEvent.Type.START;
                 SpanContext parent = rootStart ? Span.current().getSpanContext() : SpanContext.getInvalid();
                 owner.offer(() -> owner.accept(options, snapshot, parent, maskedSql, epoch));
-            } catch (RuntimeException | LinkageError | ServiceConfigurationError e) {
+            } catch (Throwable e) {
+                TelemetryFailureLogger.rethrowFatal(e);
                 owner.lossEpoch.incrementAndGet();
+                TelemetryFailureLogger.severe("callback event preparation", e);
                 // Optional telemetry must never affect the SQL operation or log event/configuration values.
             }
         }
@@ -335,6 +347,46 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
             worker.setDaemon(true);
             worker.setContextClassLoader(UserEndpointTelemetryProvider.class.getClassLoader());
             worker.start();
+        }
+
+        void initialize(Options options) {
+            CompletableFuture<Boolean> ready = new CompletableFuture<>();
+            if (!offer(() -> {
+                try {
+                    pipeline(options);
+                    ready.complete(true);
+                } catch (Throwable failure) {
+                    TelemetryFailureLogger.rethrowFatal(failure);
+                    TelemetryFailureLogger.severe("SDK initialization", failure);
+                    ready.complete(false);
+                }
+            })) {
+                throw new IllegalStateException("OpenTelemetry setup unavailable");
+            }
+            try {
+                if (!ready.get(EXPORT_TIMEOUT.toNanos(), TimeUnit.NANOSECONDS)) {
+                    throw new IllegalStateException("OpenTelemetry setup failed");
+                }
+            } catch (InterruptedException failure) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("OpenTelemetry setup interrupted");
+            } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException failure) {
+                throw new IllegalStateException("OpenTelemetry setup unavailable");
+            }
+        }
+
+        Pipeline pipeline(Options options) {
+            Pipeline pipeline = endpoints.get(options.key);
+            if (pipeline == null) {
+                expire();
+                if (endpoints.size() >= MAX_ENDPOINTS) {
+                    throw new IllegalStateException("OpenTelemetry endpoint capacity exceeded");
+                }
+                pipeline = new Pipeline(options.key);
+                endpoints.put(options.key, pipeline);
+            }
+            pipeline.lastUsed = System.nanoTime();
+            return pipeline;
         }
 
         boolean offer(Runnable message) {
@@ -368,9 +420,10 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
                         queued.decrementAndGet();
                         try {
                             next.run();
-                        } catch (RuntimeException | LinkageError | ServiceConfigurationError e) {
+                        } catch (Throwable e) {
+                            TelemetryFailureLogger.rethrowFatal(e);
                             lossEpoch.incrementAndGet();
-                            // Drop instrumentation failures without retaining or logging their diagnostics.
+                            TelemetryFailureLogger.severe("ingestion worker", e);
                         }
                     } else {
                         expire();
@@ -401,16 +454,7 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
         }
 
         void accept(Options options, PerformanceLogEvent event, SpanContext parent, String maskedSql, long epoch) {
-            Pipeline pipeline = endpoints.get(options.key);
-            if (pipeline == null) {
-                expire();
-                if (endpoints.size() >= MAX_ENDPOINTS) {
-                    return; // Bound retained endpoint/callback/class-loader state; never evict an active exporter.
-                }
-                pipeline = new Pipeline(options.key);
-                endpoints.put(options.key, pipeline);
-            }
-            pipeline.lastUsed = System.nanoTime();
+            Pipeline pipeline = pipeline(options);
             if (event.getType() == PerformanceLogEvent.Type.END) {
                 pipeline.metrics(event);
             }
@@ -501,6 +545,7 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
         final SdkMeterProvider metrics;
         final Tracer tracer;
         final PerformanceActivityMetrics performanceMetrics;
+        final SafeMetrics metricDelivery;
         long lastUsed = System.nanoTime();
 
         Pipeline(Key key) {
@@ -526,6 +571,7 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
                 metricExporter = new SafeMetrics(OtlpHttpMetricExporter.builder()
                         .setEndpoint(configuration.metricsEndpoint).setHeaders(configuration)
                         .setConnectTimeout(EXPORT_TIMEOUT).setTimeout(EXPORT_TIMEOUT).setRetryPolicy(null).build());
+                metricDelivery = (SafeMetrics) metricExporter;
                 meterProvider = SdkMeterProvider.builder().setResource(resource).registerMetricReader(
                         PeriodicMetricReader.builder(metricExporter).setInterval(Duration.ofSeconds(60)).build())
                         .build();
@@ -563,18 +609,20 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
                     }
                 };
                 performanceMetrics = new PerformanceActivityMetrics(versioned, SCOPE);
-            } catch (RuntimeException | LinkageError | ServiceConfigurationError e) {
-                configuration.close();
+            } catch (Throwable e) {
+                TelemetryFailureLogger.rethrowFatal(e);
+                TelemetryFailureLogger.severe("SDK and exporter initialization", e);
+                cleanup("configuration cleanup", configuration::close);
                 if (traceProvider != null) {
-                    traceProvider.shutdown();
+                    cleanup("trace SDK cleanup", traceProvider::shutdown);
                 }
                 if (spanExporter != null) {
-                    spanExporter.shutdown();
+                    cleanup("span exporter cleanup", spanExporter::shutdown);
                 }
                 if (meterProvider != null) {
-                    meterProvider.shutdown();
+                    cleanup("metric SDK cleanup", meterProvider::shutdown);
                 } else if (metricExporter != null) {
-                    metricExporter.shutdown();
+                    cleanup("metric exporter cleanup", metricExporter::shutdown);
                 }
                 throw new IllegalStateException("Telemetry transport unavailable");
             }
@@ -704,14 +752,27 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
 
         boolean flush(long deadline) {
             boolean result = exports.flush(deadline);
-            return await(metrics.forceFlush(), deadline) && result;
+            boolean metricsFlushed = await(metrics.forceFlush(), deadline);
+            // PeriodicMetricReader.forceFlush() calls export(), not MetricExporter.flush().
+            // Its successful completion alone does not mean that export succeeded.
+            boolean metricsDelivered = metricDelivery.failures.getAndSet(0) == 0;
+            return metricsFlushed && metricsDelivered && result;
         }
 
         void close() {
-            configuration.close(); // Does not wait for a potentially blocked user token callback.
-            exports.close();
-            traces.shutdown();
-            metrics.shutdown();
+            cleanup("configuration cleanup", configuration::close);
+            cleanup("export worker cleanup", exports::close);
+            cleanup("trace SDK cleanup", traces::shutdown);
+            cleanup("metric SDK cleanup", metrics::shutdown);
+        }
+    }
+
+    private static void cleanup(String stage, Runnable action) {
+        try {
+            action.run();
+        } catch (Throwable failure) {
+            TelemetryFailureLogger.rethrowFatal(failure);
+            TelemetryFailureLogger.warning(stage, failure);
         }
     }
 
@@ -737,14 +798,20 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
             try {
                 worker.execute(() -> {
                     try {
-                        delegate.export(tree).join(EXPORT_TIMEOUT.toNanos(), TimeUnit.NANOSECONDS);
-                    } catch (RuntimeException | LinkageError | ServiceConfigurationError e) {
-                        // Keep optional transport diagnostics, including callback exceptions, off application logs.
+                        CompletableResultCode result = delegate.export(tree);
+                        result.join(EXPORT_TIMEOUT.toNanos(), TimeUnit.NANOSECONDS);
+                        if (!result.isDone() || !result.isSuccess()) {
+                            TelemetryFailureLogger.warning("OTLP span delivery failed or timed out", null);
+                        }
+                    } catch (Throwable e) {
+                        TelemetryFailureLogger.rethrowFatal(e);
+                        TelemetryFailureLogger.warning("OTLP span export", e);
                     } finally {
                         spans.release(tree.size());
                     }
                 });
             } catch (RejectedExecutionException e) {
+                TelemetryFailureLogger.warning("OTLP span export scheduling", e);
                 spans.release(tree.size());
             }
         }
@@ -759,11 +826,14 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
                         } else {
                             completion.fail();
                         }
-                    } catch (RuntimeException | LinkageError | ServiceConfigurationError e) {
+                    } catch (Throwable e) {
+                        TelemetryFailureLogger.rethrowFatal(e);
+                        TelemetryFailureLogger.warning("OTLP flush", e);
                         completion.fail();
                     }
                 });
             } catch (RejectedExecutionException e) {
+                TelemetryFailureLogger.warning("OTLP flush scheduling", e);
                 return false;
             }
             return await(completion, deadline);
@@ -785,6 +855,7 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
 
     private static final class SafeSpans implements SpanExporter {
         final SpanExporter delegate;
+        final AtomicInteger failures = new AtomicInteger();
 
         SafeSpans(SpanExporter delegate) {
             this.delegate = delegate;
@@ -793,25 +864,41 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
         @Override
         public CompletableResultCode export(Collection<SpanData> spans) {
             try {
-                return delegate.export(spans);
-            } catch (RuntimeException | LinkageError | ServiceConfigurationError e) {
+                return observe(delegate.export(spans), "OTLP span delivery", failures);
+            } catch (Throwable e) {
+                TelemetryFailureLogger.rethrowFatal(e);
+                failures.incrementAndGet();
+                TelemetryFailureLogger.warning("OTLP span exporter", e);
                 return CompletableResultCode.ofFailure();
             }
         }
 
         @Override
         public CompletableResultCode flush() {
-            return delegate.flush();
+            try {
+                return observedFlush(delegate.flush(), "OTLP span flush", failures);
+            } catch (Throwable failure) {
+                TelemetryFailureLogger.rethrowFatal(failure);
+                TelemetryFailureLogger.warning("OTLP span flush", failure);
+                return CompletableResultCode.ofFailure();
+            }
         }
 
         @Override
         public CompletableResultCode shutdown() {
-            return delegate.shutdown();
+            try {
+                return observe(delegate.shutdown(), "OTLP span shutdown", failures);
+            } catch (Throwable failure) {
+                TelemetryFailureLogger.rethrowFatal(failure);
+                TelemetryFailureLogger.warning("OTLP span shutdown", failure);
+                return CompletableResultCode.ofFailure();
+            }
         }
     }
 
     private static final class SafeMetrics implements MetricExporter {
         final MetricExporter delegate;
+        final AtomicInteger failures = new AtomicInteger();
 
         SafeMetrics(MetricExporter delegate) {
             this.delegate = delegate;
@@ -820,8 +907,11 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
         @Override
         public CompletableResultCode export(Collection<MetricData> metrics) {
             try {
-                return delegate.export(metrics);
-            } catch (RuntimeException | LinkageError | ServiceConfigurationError e) {
+                return observe(delegate.export(metrics), "OTLP metric delivery", failures);
+            } catch (Throwable e) {
+                TelemetryFailureLogger.rethrowFatal(e);
+                failures.incrementAndGet();
+                TelemetryFailureLogger.warning("OTLP safe metric exporter", e);
                 return CompletableResultCode.ofFailure();
             }
         }
@@ -840,13 +930,49 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
 
         @Override
         public CompletableResultCode flush() {
-            return delegate.flush();
+            try {
+                return observedFlush(delegate.flush(), "OTLP metric flush", failures);
+            } catch (Throwable failure) {
+                TelemetryFailureLogger.rethrowFatal(failure);
+                TelemetryFailureLogger.warning("OTLP metric flush", failure);
+                return CompletableResultCode.ofFailure();
+            }
         }
 
         @Override
         public CompletableResultCode shutdown() {
-            return delegate.shutdown();
+            try {
+                return observe(delegate.shutdown(), "OTLP metric shutdown", failures);
+            } catch (Throwable failure) {
+                TelemetryFailureLogger.rethrowFatal(failure);
+                TelemetryFailureLogger.warning("OTLP metric shutdown", failure);
+                return CompletableResultCode.ofFailure();
+            }
         }
+    }
+
+    private static CompletableResultCode observe(CompletableResultCode result, String stage, AtomicInteger failures) {
+        result.whenComplete(() -> {
+            if (!result.isSuccess()) {
+                failures.incrementAndGet();
+                TelemetryFailureLogger.warning(stage, null);
+            }
+        });
+        return result;
+    }
+
+    private static CompletableResultCode observedFlush(CompletableResultCode result, String stage,
+            AtomicInteger failures) {
+        CompletableResultCode completion = new CompletableResultCode();
+        result.whenComplete(() -> {
+            if (result.isSuccess() && failures.getAndSet(0) == 0) {
+                completion.succeed();
+            } else {
+                TelemetryFailureLogger.warning(stage, null);
+                completion.fail();
+            }
+        });
+        return completion;
     }
 
     private enum Operator {

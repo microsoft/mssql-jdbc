@@ -45,7 +45,7 @@ This document describes the current automatic, per-physical-connection user tele
 - Put the matching core driver, optional `com.microsoft.sqlserver:mssql-jdbc-otel` JAR, and its runtime OpenTelemetry dependencies on the application's runtime classpath. The optional module currently declares version `13.6.0`, OpenTelemetry `1.41.0`, and Java 8 source/target; confirm packaging and release availability before publishing installation instructions.
 - Set `otelEndpoint` on the connection URL, connection `Properties`, or concrete `SQLServerDataSource`. The driver discovers `UserOtelTelemetryProvider` through `ServiceLoader`; the optional JAR supplies `UserEndpointTelemetryProvider`. No manual performance-callback registration or SDK construction is required.
 - The core driver has no OpenTelemetry SDK dependency. With no user options, it bypasses user-option allocation and provider discovery. A callback or level alone does not enable export.
-- Explicit malformed user options fail connection setup with the sanitized message `Invalid user telemetry configuration.`, even without an endpoint. Missing/broken optional providers and subsequent instrumentation/transport failures are fail-open for SQL operations: successful SQL setup does not prove telemetry is running.
+- By default, malformed telemetry options, missing/broken providers, and instrumentation/transport failures disable or drop telemetry without replacing SQL results or SQL exceptions. Set `otelTelemetryFailOnError=true` to surface sanitized telemetry configuration/provider setup errors during connection setup. Successful SQL setup does not prove collector delivery.
 
 Sources: [core validation and discovery](../src/main/java/com/microsoft/sqlserver/jdbc/UserOtelConfiguration.java), [provider contract](../src/main/java/com/microsoft/sqlserver/jdbc/UserOtelTelemetryProvider.java), [SPI registration](../mssql-jdbc-otel/src/main/resources/META-INF/services/com.microsoft.sqlserver.jdbc.UserOtelTelemetryProvider), [optional module dependencies](../mssql-jdbc-otel/pom.xml).
 
@@ -58,6 +58,8 @@ Sources: [core validation and discovery](../src/main/java/com/microsoft/sqlserve
 | `otelLogLevel` | Numeric `0` | Integer `0`, `1`, or `2`; see below. The descriptive name INFO means **numeric `0`**, not the literal string `INFO`. Named logging levels are not accepted. This does not change JUL logging. |
 | `otelConnectionSpanDurationThreshold` | Absent: no duration filter | Finite nonnegative decimal **seconds**, supplied as a string, applied to the connection root. Fractional and scientific-notation values are supported. |
 | `otelStatementSpanDurationThreshold` | Absent: no duration filter | Same format, applied to the statement invocation root. |
+| `otelSpanAttributeFilters` | Absent: no attribute filtering | Brace/comma-separated root span predicates, for example `{mssql.statement.retry_count>=2,mssql.statement.outcome=failure}`. Predicates are AND-ed. |
+| `otelTelemetryFailOnError` | `false` | Boolean. `false` isolates telemetry failures from SQL functionality. `true` surfaces configuration/provider setup failures and waits up to three seconds for worker-side SDK initialization. It does not synchronously test the collector or acquire a token. |
 
 Thresholds must not exceed `9223372036.854775807` seconds (signed-long maximum nanoseconds). Decimal precision is retained through comparison, including sub-nanosecond fractions; it is not truncated to whole seconds or rounded to a nanosecond first. Negative, NaN, infinity, and out-of-range values are rejected.
 
@@ -70,10 +72,20 @@ The concrete `SQLServerDataSource` provides the following getter/setter pairs:
 | `setOtelLogLevel(int)` | `getOtelLogLevel()` |
 | `setOtelConnectionSpanDurationThreshold(String)` | `getOtelConnectionSpanDurationThreshold()` |
 | `setOtelStatementSpanDurationThreshold(String)` | `getOtelStatementSpanDurationThreshold()` |
+| `setOtelSpanAttributeFilters(String)` | `getOtelSpanAttributeFilters()` |
+| `setOtelTelemetryFailOnError(boolean)` | `getOtelTelemetryFailOnError()` |
 
 String getters return `null` when unset; the level getter returns `0`. Setters store values; validation occurs when connecting. Passing `null` to a string setter leaves its current value unchanged; it does not clear an existing setting.
 
-These are the five automatic-route options. Do not substitute `otelAccessTokenCallbackClass` or assume that programmatic/demo properties such as `otelHeaders`, `otelBearerToken`, `otelTokenScope`, `otelTokenAuthority`, `otelJdbcMetricsEnabled`, or insecure-endpoint flags configure this route. Only the five allowlisted options reach the SPI; SQL credentials do not.
+Only the automatic-route options listed above reach the SPI; SQL credentials do not. Do not substitute `otelAccessTokenCallbackClass` or assume that programmatic/demo properties such as `otelHeaders`, `otelBearerToken`, `otelTokenScope`, `otelTokenAuthority`, `otelJdbcMetricsEnabled`, or insecure-endpoint flags configure this route.
+
+### Failure isolation and JDBC diagnostics
+
+The default policy also isolates exceptions raised by user logging handlers. Only explicit `true` enables strict setup; an invalid policy value disables telemetry and logs a configuration failure rather than breaking SQL setup. Invalid JDBC URL syntax and unrelated SQL configuration errors remain normal JDBC errors.
+
+Fatal telemetry setup/worker failures are logged at JUL `SEVERE`, and recoverable export/flush failures at `WARNING`, under `com.microsoft.sqlserver.jdbc.PerformanceMetrics.UserOtel`. Messages contain fixed stage descriptions, not exception messages, causes, SQL, endpoints, credentials, or token values. Core callback failures use `com.microsoft.sqlserver.jdbc.PerformanceMetrics.Connection`. Intentional filtering, sampling, and bounded admission drops are not fatal telemetry errors.
+
+Neither mode throws a background delivery error from an already-completed SQL call. Applications can inspect `forceFlush()` at an explicit lifecycle boundary. Failure isolation is not a zero-overhead guarantee: instrumentation, allocation and logging have costs. Unrecoverable JVM failures (`VirtualMachineError`, including out-of-memory conditions) and `ThreadDeath` are deliberately not swallowed.
 
 Sources: [driver option declarations](../src/main/java/com/microsoft/sqlserver/jdbc/SQLServerDriver.java), [DataSource API](../src/main/java/com/microsoft/sqlserver/jdbc/SQLServerDataSource.java), [validation tests](../src/test/java/com/microsoft/sqlserver/jdbc/UserOtelPropertiesTest.java).
 
@@ -267,7 +279,7 @@ Source: [registry, pipeline, and whole-tree exporter implementation](../mssql-jd
 
 The following are **public static methods on the optional adapter's concrete class**, not methods on the core SPI or on `SQLServerConnection`:
 
-- `UserEndpointTelemetryProvider.forceFlush(Duration timeout)`: drains queued events and requests SDK flushes within the supplied nonnegative wait budget; returns a boolean. It may block and belongs at an application lifecycle boundary, not on a request's critical path. Completion is **not a collector-delivery acknowledgement** and does not report every earlier export failure. A successful flush can coexist with authentication failure/no HTTP request.
+- `UserEndpointTelemetryProvider.forceFlush(Duration timeout)`: drains queued events and requests SDK flushes within the supplied nonnegative wait budget; returns a boolean. Observed exporter failures since the previous flush cause `false`, as do unsuccessful flushes or timeouts. It may block and belongs at an application lifecycle boundary, not on a request's critical path. Success is **not a durable collector-delivery acknowledgement** or a guarantee against earlier admission drops.
 - `UserEndpointTelemetryProvider.shutdown()`: idempotently stops admission to the current registry, discards pending work/trees, and initiates asynchronous cleanup of its owned SDKs and credentials. It returns `void`, has no completion-wait overload, and is not a flush. Existing connection callbacks become no-ops; new connections can create a fresh registry. It affects all routes sharing that adapter registry.
 
 Closing a SQL connection does **not** close its shared exporter. At application shutdown, stop producers, optionally call `forceFlush(Duration.ofSeconds(5))`, then call `shutdown()`. Daemon workers do not keep the process alive. Shutdown does not wait on a blocked callback's authentication monitor; do not promise forced cancellation or prompt completion of arbitrary user callback code. These APIs do not shut down the application's SDK or global callback.
@@ -294,3 +306,5 @@ Reviewed evidence:
 ### Publication checklist
 
 Before merging/publishing, confirm optional-JAR/SPI packaging and release coordinates; state numeric `0` rather than literal `INFO`; retain the broad HTTP acceptance and private-SDK ownership caveats; migrate metric labels in dashboards/alerts; verify masked SQL and diagnostic allowlists against real payloads. Do not claim durable delivery, flush acknowledgement, an exact Prometheus maximum, or completion of all proposal acceptance criteria. Live SQL statement-path and multi-profile validation remain separate release checks, not conclusions from this summary.
+
+
