@@ -6,6 +6,7 @@
 package com.microsoft.sqlserver.jdbc;
 
 import java.lang.Thread.State;
+import java.util.Arrays;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Level;
@@ -256,6 +257,8 @@ class SessionStateTable {
     private boolean masterRecoveryDisabled;
     private byte[][] sessionStateInitial;
     private SessionStateValue[] sessionStateDelta;
+    private SessionStateValue[] configuredIsolationState;
+    private boolean useConfiguredIsolationState;
     private AtomicInteger unRecoverableSessionStateCount = new AtomicInteger(0);
     private String originalCatalog;
     private String originalLanguage;
@@ -314,12 +317,51 @@ class SessionStateTable {
     int getDeltaLength() {
         int length = 0;
         for (int i = 0; i < SESSION_STATE_ID_MAX; i++) {
-            if (sessionStateDelta[i] != null && sessionStateDelta[i].getData() != null) {
-                length += (1/* state id */ + (sessionStateDelta[i].getDataLength() < 0xFF ? 1 : 5)/* Data length */
-                        + sessionStateDelta[i].getDataLength());
+            SessionStateValue value = getSessionStateForRecovery(i);
+            if (value != null && value.getData() != null) {
+                length += (1/* state id */ + (value.getDataLength() < 0xFF ? 1 : 5)/* Data length */
+                        + value.getDataLength());
             }
         }
         return length;
+    }
+
+    int[] getConfiguredIsolationSequenceNumbers() {
+        if (null != configuredIsolationState) {
+            return null;
+        }
+        int[] sequences = new int[SESSION_STATE_ID_MAX];
+        for (int i = 0; i < sequences.length; i++) {
+            sequences[i] = null == sessionStateDelta[i] ? -1 : sessionStateDelta[i].getSequenceNumber();
+        }
+        return sequences;
+    }
+
+    void captureConfiguredIsolationState(int[] sequences) {
+        // Cache only opaque, recoverable updates emitted by the initial configured isolation SET.
+        // The server's initial state and the parser's sequence/recoverability bookkeeping stay untouched.
+        configuredIsolationState = new SessionStateValue[SESSION_STATE_ID_MAX];
+        for (int i = 0; i < sequences.length; i++) {
+            SessionStateValue value = sessionStateDelta[i];
+            if (null != value && null != value.getData() && value.getDataLength() > 0 && value.isRecoverable()
+                    && value.getSequenceNumber() != sequences[i]) {
+                SessionStateValue copy = new SessionStateValue();
+                copy.setData(Arrays.copyOf(value.getData(), value.getDataLength()));
+                copy.setDataLengh(value.getDataLength());
+                copy.setSequenceNumber(value.getSequenceNumber());
+                copy.setRecoverable(true);
+                configuredIsolationState[i] = copy;
+            }
+        }
+    }
+
+    SessionStateValue getSessionStateForRecovery(int id) {
+        SessionStateValue value = sessionStateDelta[id];
+        if ((null == value || null == value.getData()) && useConfiguredIsolationState
+                && null != configuredIsolationState) {
+            value = configuredIsolationState[id];
+        }
+        return value;
     }
 
     boolean isSessionRecoverable() {
@@ -392,6 +434,9 @@ class SessionStateTable {
 
     public void reset() {
         resetCalled = true;
+        // An unchanged checkout SET may not emit SESSIONSTATE after reset. Recover its configured value,
+        // but never restore other previous-borrower settings; newer server updates always take precedence.
+        useConfiguredIsolationState = true;
         sessionStateDelta = new SessionStateValue[SESSION_STATE_ID_MAX];
         unRecoverableSessionStateCount = new AtomicInteger(0);
     }

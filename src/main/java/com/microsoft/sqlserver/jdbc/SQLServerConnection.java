@@ -2119,7 +2119,10 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
     final void initResettableValues() {
         setLockTimeout();
         rolledBackTransaction = false;
-        transactionIsolationLevel = Connection.TRANSACTION_READ_COMMITTED;// default isolation level
+        // Routing resets login state during recovery, but must retain the active JDBC isolation cache.
+        if (!sessionRecovery.isReconnectRunning()) {
+            transactionIsolationLevel = Connection.TRANSACTION_READ_COMMITTED;
+        }
         maxFieldSize = 0; // default: 0 --> no limit
         maxRows = 0; // default: 0 --> no limit
         databaseAutoCommitMode = true;// auto commit mode
@@ -3979,7 +3982,12 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
                         "{0} Setting transaction isolation level from connection property: {1} ({2})",
                         new Object[] {toString(), defaultTxnIsolationValue, levelNum});
             }
+            SessionStateTable stateTable = sessionRecovery.getSessionStateTable();
+            int[] sequences = null == stateTable ? null : stateTable.getConfiguredIsolationSequenceNumbers();
             setTransactionIsolation(levelNum);
+            if (null != sequences) {
+                stateTable.captureConfiguredIsolationState(sequences);
+            }
         }
     }
 
@@ -6391,15 +6399,15 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
 
                 // Delta session state
                 for (int i = 0; i < SessionStateTable.SESSION_STATE_ID_MAX; i++) {
-                    if (ssTable.getSessionStateDelta()[i] != null
-                            && ssTable.getSessionStateDelta()[i].getData() != null) {
+                    SessionStateValue value = ssTable.getSessionStateForRecovery(i);
+                    if (value != null && value.getData() != null) {
                         tdsWriter.writeByte((byte) i); // state id
-                        if (ssTable.getSessionStateDelta()[i].getDataLength() >= 0xFF) {
+                        if (value.getDataLength() >= 0xFF) {
                             tdsWriter.writeByte((byte) 0xFF);
-                            tdsWriter.writeShort((short) ssTable.getSessionStateDelta()[i].getDataLength());
+                            tdsWriter.writeShort((short) value.getDataLength());
                         } else
-                            tdsWriter.writeByte((byte) (ssTable.getSessionStateDelta()[i].getDataLength()));
-                        tdsWriter.writeBytes(ssTable.getSessionStateDelta()[i].getData()); // state value
+                            tdsWriter.writeByte((byte) value.getDataLength());
+                        tdsWriter.writeBytes(value.getData()); // state value
                     }
                 }
             }

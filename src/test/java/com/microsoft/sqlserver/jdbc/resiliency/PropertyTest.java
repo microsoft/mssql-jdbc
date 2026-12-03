@@ -11,6 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 import java.sql.Connection;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.UUID;
@@ -65,6 +66,51 @@ public class PropertyTest extends AbstractTest {
             }
         } finally {
             pooled.close();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testUnchangedPooledIsolationPreservedDuringRecovery(boolean changeIsolation) throws SQLException {
+        SQLServerConnectionPoolDataSource dataSource = new SQLServerConnectionPoolDataSource();
+        dataSource.setURL(isolationRecoveryUrl());
+        PooledConnection pooled = dataSource.getPooledConnection();
+        try {
+            try (Connection firstBorrower = pooled.getConnection();
+                    Statement statement = firstBorrower.createStatement()) {
+                assertEquals("serializable", ResiliencyUtils.getUserOptions(firstBorrower).get("isolation level"));
+                statement.execute("SET LOCK_TIMEOUT 1234");
+            }
+            try (Connection nextBorrower = pooled.getConnection()) {
+                assertEquals(Connection.TRANSACTION_SERIALIZABLE, nextBorrower.getTransactionIsolation());
+                assertEquals("serializable", ResiliencyUtils.getUserOptions(nextBorrower).get("isolation level"));
+                assertLockTimeoutReset(nextBorrower);
+                if (changeIsolation) {
+                    try (Statement statement = nextBorrower.createStatement()) {
+                        statement.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+                    }
+                }
+                String expected = changeIsolation ? "repeatable read" : "serializable";
+                for (int attempt = 0; attempt < 2; attempt++) {
+                    UUID connectionId = ((ISQLServerConnection) nextBorrower).getClientConnectionId();
+                    ResiliencyUtils.minimizeIdleNetworkTracker(nextBorrower);
+                    ResiliencyUtils.killConnection(nextBorrower, connectionString, 0);
+                    assertEquals(expected, ResiliencyUtils.getUserOptions(nextBorrower).get("isolation level"));
+                    assertNotEquals(connectionId, ((ISQLServerConnection) nextBorrower).getClientConnectionId());
+                    assertEquals(Connection.TRANSACTION_SERIALIZABLE, nextBorrower.getTransactionIsolation());
+                    assertLockTimeoutReset(nextBorrower);
+                }
+            }
+        } finally {
+            pooled.close();
+        }
+    }
+
+    private static void assertLockTimeoutReset(Connection connection) throws SQLException {
+        try (Statement statement = connection.createStatement();
+                ResultSet result = statement.executeQuery("SELECT @@LOCK_TIMEOUT")) {
+            assertTrue(result.next());
+            assertEquals(-1, result.getInt(1), "Recovery must not restore the previous borrower's resettable options");
         }
     }
 
