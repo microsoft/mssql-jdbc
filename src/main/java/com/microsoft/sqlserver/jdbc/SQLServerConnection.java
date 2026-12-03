@@ -97,6 +97,9 @@ import mssql.googlecode.concurrentlinkedhashmap.EvictionListener;
  */
 public class SQLServerConnection implements ISQLServerConnection, java.io.Serializable {
 
+    private static final int MAX_FEATURE_EXT_ACK_DATA_LENGTH = 1024 * 1024;
+    private static final int MAX_SMALL_FEATURE_EXT_ACK_DATA_LENGTH = 4;
+
     /**
      * Always refresh SerialVersionUID when prompted
      */
@@ -7335,13 +7338,44 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
                 int dataLen;
                 dataLen = tdsReader.readInt();
 
-                byte[] data = new byte[dataLen];
-                if (dataLen > 0) {
-                    tdsReader.readBytes(data, 0, dataLen);
+                if (dataLen < 0 || dataLen > getMaxFeatureAckLength(featureId)) {
+                    tdsReader.throwInvalidTDS();
                 }
+
+                byte[] data = new byte[dataLen];
+                tdsReader.readBytes(data, 0, dataLen);
                 onFeatureExtAck(featureId, data);
             }
         } while (featureId != TDS.FEATURE_EXT_TERMINATOR);
+    }
+
+    /**
+     * Returns the largest acknowledgement body accepted for a feature, checked before the body is allocated.
+     * Acknowledgements that onFeatureExtAck ignores during routing keep the general limit.
+     */
+    private int getMaxFeatureAckLength(byte featureId) {
+        if (null != routingInfo && TDS.TDS_FEATURE_EXT_AZURESQLDNSCACHING != featureId
+                && TDS.TDS_FEATURE_EXT_ENHANCEDROUTING != featureId) {
+            return MAX_FEATURE_EXT_ACK_DATA_LENGTH;
+        }
+
+        switch (featureId) {
+            case TDS.TDS_FEATURE_EXT_FEDAUTH:
+                return 0;
+            case TDS.TDS_FEATURE_EXT_VECTORSUPPORT:
+            case TDS.TDS_FEATURE_EXT_JSONSUPPORT:
+            case TDS.TDS_FEATURE_EXT_ENHANCEDROUTING:
+                return 1;
+            case TDS.TDS_FEATURE_EXT_DATACLASSIFICATION:
+                return 2;
+            case TDS.TDS_FEATURE_EXT_UTF8SUPPORT:
+            case TDS.TDS_FEATURE_EXT_AZURESQLDNSCACHING:
+            case TDS.TDS_FEATURE_EXT_USERAGENT:
+                return MAX_SMALL_FEATURE_EXT_ACK_DATA_LENGTH;
+            default:
+                // Session recovery state and the Always Encrypted enclave type are variable length.
+                return MAX_FEATURE_EXT_ACK_DATA_LENGTH;
+        }
     }
 
     private void onFeatureExtAck(byte featureId, byte[] data) throws SQLServerException {
