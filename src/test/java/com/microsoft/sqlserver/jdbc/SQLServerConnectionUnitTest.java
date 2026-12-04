@@ -18,6 +18,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
@@ -31,6 +32,7 @@ import static org.mockito.Mockito.when;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.sql.Connection;
 import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
@@ -73,6 +75,108 @@ public class SQLServerConnectionUnitTest {
 
     SQLServerConnection mockConnection;
     Logger mockLogger;
+
+    @Test
+    public void testRoutingResetPreservesIsolationDuringRecovery() throws Exception {
+        SQLServerConnection connection = new SQLServerConnection("routed recovery test");
+        IdleConnectionResiliency recovery = mock(IdleConnectionResiliency.class);
+        Field recoveryField = SQLServerConnection.class.getDeclaredField("sessionRecovery");
+        recoveryField.setAccessible(true);
+        recoveryField.set(connection, recovery);
+        Field isolation = SQLServerConnection.class.getDeclaredField("transactionIsolationLevel");
+        isolation.setAccessible(true);
+        isolation.setInt(connection, Connection.TRANSACTION_REPEATABLE_READ);
+
+        when(recovery.isReconnectRunning()).thenReturn(true);
+        connection.initResettableValues();
+        assertEquals(Connection.TRANSACTION_REPEATABLE_READ, isolation.getInt(connection),
+                "The routing reset must preserve the JDBC isolation cache during recovery");
+
+        when(recovery.isReconnectRunning()).thenReturn(false);
+        connection.initResettableValues();
+        assertEquals(Connection.TRANSACTION_READ_COMMITTED, isolation.getInt(connection),
+                "Ordinary initialization and checkout must still reset the JDBC isolation cache");
+    }
+
+    @Test
+    public void testConfiguredIsolationSurvivesRecoveryStateReset() throws Exception {
+        SQLServerConnection connection = spy(new SQLServerConnection("configured isolation state test"));
+        connection.activeConnectionProperties = new Properties();
+        connection.activeConnectionProperties.setProperty("defaultTransactionIsolation", "SERIALIZABLE");
+        SessionStateTable table = new SessionStateTable();
+        connection.getSessionRecovery().setSessionStateTable(table);
+
+        SessionStateValue unrelated = new SessionStateValue();
+        unrelated.setData(new byte[] {9});
+        unrelated.setDataLengh(1);
+        unrelated.setSequenceNumber(1);
+        unrelated.setRecoverable(true);
+        table.getSessionStateDelta()[10] = unrelated;
+        SessionStateValue isolation = new SessionStateValue();
+        isolation.setData(new byte[] {1, 0, 0});
+        isolation.setDataLengh(1);
+        isolation.setSequenceNumber(1);
+        isolation.setRecoverable(true);
+        table.getSessionStateDelta()[11] = isolation;
+        table.getSessionStateInitial()[11] = new byte[] {0};
+        doAnswer(invocation -> {
+            isolation.getData()[0] = 2;
+            isolation.setSequenceNumber(2);
+            SessionStateValue unrecoverable = new SessionStateValue();
+            unrecoverable.setData(new byte[] {5});
+            unrecoverable.setDataLengh(1);
+            unrecoverable.setSequenceNumber(2);
+            table.getSessionStateDelta()[12] = unrecoverable;
+            return null;
+        }).when(connection).setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
+        Method setSessionProperties = SQLServerConnection.class.getDeclaredMethod("setSessionProperties");
+        setSessionProperties.setAccessible(true);
+        setSessionProperties.invoke(connection);
+
+        table.reset();
+        isolation.getData()[0] = 3;
+        assertEquals(3, table.getDeltaLength(),
+                "Only the configured isolation state must remain available for recovery after reset");
+        assertArrayEquals(new byte[] {0}, table.getSessionStateInitial()[11],
+                "The server's initial recovery state must not be changed");
+        assertNull(table.getSessionStateInitial()[10], "Unrelated session changes must not enter the initial state");
+        assertNull(table.getSessionStateDelta()[11], "Pool reset must continue clearing the current-state delta");
+        assertNull(table.getSessionStateForRecovery(10), "Unrelated session changes must not survive reset");
+        assertNull(table.getSessionStateForRecovery(12), "Unrecoverable state must not be cached");
+        assertArrayEquals(new byte[] {2}, table.getSessionStateForRecovery(11).getData(),
+                "The fallback must copy the server value, not share its mutable buffer");
+        table.getSessionStateDelta()[11] = isolation;
+        assertSame(isolation, table.getSessionStateForRecovery(11),
+                "New server state, including raw SQL changes, must override the configured fallback");
+    }
+
+    @Test
+    public void testConfiguredIsolationIsNotReappliedDuringRecovery() throws Exception {
+        SQLServerConnection connection = spy(new SQLServerConnection("isolation recovery test"));
+        connection.activeConnectionProperties = new Properties();
+        connection.activeConnectionProperties.setProperty("defaultTransactionIsolation", "SERIALIZABLE");
+        doNothing().when(connection).setTransactionIsolation(anyInt());
+
+        IdleConnectionResiliency recovery = mock(IdleConnectionResiliency.class);
+        Field recoveryField = SQLServerConnection.class.getDeclaredField("sessionRecovery");
+        recoveryField.setAccessible(true);
+        recoveryField.set(connection, recovery);
+        Method setSessionProperties = SQLServerConnection.class.getDeclaredMethod("setSessionProperties");
+        setSessionProperties.setAccessible(true);
+
+        // Initial login and checkout still apply the configured default.
+        setSessionProperties.invoke(connection);
+        verify(connection).setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
+
+        when(recovery.isReconnectRunning()).thenReturn(true);
+        setSessionProperties.invoke(connection);
+        setSessionProperties.invoke(connection);
+        verify(connection, times(1)).setTransactionIsolation(anyInt());
+
+        when(recovery.isReconnectRunning()).thenReturn(false);
+        setSessionProperties.invoke(connection);
+        verify(connection, times(2)).setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
+    }
 
     /*
      * Regression tests for issue #2999: a transient Managed Identity credential retrieval failure must not become

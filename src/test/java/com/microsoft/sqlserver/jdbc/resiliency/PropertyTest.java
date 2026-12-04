@@ -7,16 +7,26 @@ package com.microsoft.sqlserver.jdbc.resiliency;
 
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 import java.sql.Connection;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
+
+import javax.sql.PooledConnection;
 
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import com.microsoft.sqlserver.jdbc.ISQLServerConnection;
+import com.microsoft.sqlserver.jdbc.SQLServerConnectionPoolDataSource;
 import com.microsoft.sqlserver.jdbc.TestResource;
 import com.microsoft.sqlserver.jdbc.TestUtils;
 import com.microsoft.sqlserver.testframework.AbstractTest;
@@ -30,6 +40,111 @@ public class PropertyTest extends AbstractTest {
     @BeforeAll
     public static void setupTests() throws Exception {
         setConnection();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testIsolationPreservedDuringRecovery(boolean useSql) throws SQLException {
+        try (Connection connection = ResiliencyUtils.getConnection(isolationRecoveryUrl())) {
+            assertIsolationPreservedDuringRecovery(connection, useSql);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testPooledIsolationPreservedDuringRecovery(boolean useSql) throws SQLException {
+        SQLServerConnectionPoolDataSource dataSource = new SQLServerConnectionPoolDataSource();
+        dataSource.setURL(isolationRecoveryUrl());
+        PooledConnection pooled = dataSource.getPooledConnection();
+        try {
+            try (Connection connection = pooled.getConnection()) {
+                assertIsolationPreservedDuringRecovery(connection, useSql);
+            }
+            try (Connection nextBorrower = pooled.getConnection()) {
+                assertEquals(Connection.TRANSACTION_SERIALIZABLE, nextBorrower.getTransactionIsolation());
+                assertEquals("serializable", ResiliencyUtils.getUserOptions(nextBorrower).get("isolation level"));
+            }
+        } finally {
+            pooled.close();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testUnchangedPooledIsolationPreservedDuringRecovery(boolean changeIsolation) throws SQLException {
+        SQLServerConnectionPoolDataSource dataSource = new SQLServerConnectionPoolDataSource();
+        dataSource.setURL(isolationRecoveryUrl());
+        PooledConnection pooled = dataSource.getPooledConnection();
+        try {
+            try (Connection firstBorrower = pooled.getConnection();
+                    Statement statement = firstBorrower.createStatement()) {
+                assertEquals("serializable", ResiliencyUtils.getUserOptions(firstBorrower).get("isolation level"));
+                statement.execute("SET LOCK_TIMEOUT 1234");
+            }
+            try (Connection nextBorrower = pooled.getConnection()) {
+                assertEquals(Connection.TRANSACTION_SERIALIZABLE, nextBorrower.getTransactionIsolation());
+                assertEquals("serializable", ResiliencyUtils.getUserOptions(nextBorrower).get("isolation level"));
+                assertLockTimeoutReset(nextBorrower);
+                if (changeIsolation) {
+                    try (Statement statement = nextBorrower.createStatement()) {
+                        statement.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+                    }
+                }
+                String expected = changeIsolation ? "repeatable read" : "serializable";
+                for (int attempt = 0; attempt < 2; attempt++) {
+                    UUID connectionId = ((ISQLServerConnection) nextBorrower).getClientConnectionId();
+                    ResiliencyUtils.minimizeIdleNetworkTracker(nextBorrower);
+                    ResiliencyUtils.killConnection(nextBorrower, connectionString, 0);
+                    assertEquals(expected, ResiliencyUtils.getUserOptions(nextBorrower).get("isolation level"));
+                    assertNotEquals(connectionId, ((ISQLServerConnection) nextBorrower).getClientConnectionId());
+                    assertEquals(Connection.TRANSACTION_SERIALIZABLE, nextBorrower.getTransactionIsolation());
+                    assertLockTimeoutReset(nextBorrower);
+                }
+            }
+        } finally {
+            pooled.close();
+        }
+    }
+
+    private static void assertLockTimeoutReset(Connection connection) throws SQLException {
+        try (Statement statement = connection.createStatement();
+                ResultSet result = statement.executeQuery("SELECT @@LOCK_TIMEOUT")) {
+            assertTrue(result.next());
+            assertEquals(-1, result.getInt(1), "Recovery must not restore the previous borrower's resettable options");
+        }
+    }
+
+    private static String isolationRecoveryUrl() {
+        String url = TestUtils.addOrOverrideProperty(connectionString, "defaultTransactionIsolation", "SERIALIZABLE");
+        url = TestUtils.addOrOverrideProperty(url, "connectRetryCount", "2");
+        return TestUtils.addOrOverrideProperty(url, "connectRetryInterval", "1");
+    }
+
+    private static void assertIsolationPreservedDuringRecovery(Connection connection,
+            boolean useSql) throws SQLException {
+        assertEquals(Connection.TRANSACTION_SERIALIZABLE, connection.getTransactionIsolation());
+        assertEquals("serializable", ResiliencyUtils.getUserOptions(connection).get("isolation level"));
+        if (useSql) {
+            try (Statement statement = connection.createStatement()) {
+                statement.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+            }
+        } else {
+            connection.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+        }
+        assertEquals("repeatable read", ResiliencyUtils.getUserOptions(connection).get("isolation level"));
+
+        for (int attempt = 0; attempt < 2; attempt++) {
+            UUID connectionId = ((ISQLServerConnection) connection).getClientConnectionId();
+            ResiliencyUtils.minimizeIdleNetworkTracker(connection);
+            ResiliencyUtils.killConnection(connection, connectionString, 0);
+            assertEquals("repeatable read", ResiliencyUtils.getUserOptions(connection).get("isolation level"),
+                    "Recovery must preserve the server's isolation, not replay the configured default");
+            assertNotEquals(connectionId, ((ISQLServerConnection) connection).getClientConnectionId(),
+                    "The assertion must run on a recovered physical connection");
+            if (!useSql) {
+                assertEquals(Connection.TRANSACTION_REPEATABLE_READ, connection.getTransactionIsolation());
+            }
+        }
     }
 
     private void testInvalidPropertyOverBrokenConnection(String prop, String val,
