@@ -258,7 +258,6 @@ class SessionStateTable {
     private byte[][] sessionStateInitial;
     private SessionStateValue[] sessionStateDelta;
     private SessionStateValue[] configuredIsolationState;
-    private boolean useConfiguredIsolationState;
     private AtomicInteger unRecoverableSessionStateCount = new AtomicInteger(0);
     private String originalCatalog;
     private String originalLanguage;
@@ -327,14 +326,8 @@ class SessionStateTable {
     }
 
     int[] getConfiguredIsolationSequenceNumbers() {
-        if (null != configuredIsolationState) {
-            return null;
-        }
-        int[] sequences = new int[SESSION_STATE_ID_MAX];
-        for (int i = 0; i < sequences.length; i++) {
-            sequences[i] = null == sessionStateDelta[i] ? -1 : sessionStateDelta[i].getSequenceNumber();
-        }
-        return sequences;
+        return null == configuredIsolationState ? Arrays.stream(sessionStateDelta)
+                .mapToInt(value -> null == value ? -1 : value.getSequenceNumber()).toArray() : null;
     }
 
     void captureConfiguredIsolationState(int[] sequences) {
@@ -348,7 +341,6 @@ class SessionStateTable {
                 SessionStateValue copy = new SessionStateValue();
                 copy.setData(Arrays.copyOf(value.getData(), value.getDataLength()));
                 copy.setDataLengh(value.getDataLength());
-                copy.setSequenceNumber(value.getSequenceNumber());
                 copy.setRecoverable(true);
                 configuredIsolationState[i] = copy;
             }
@@ -357,11 +349,8 @@ class SessionStateTable {
 
     SessionStateValue getSessionStateForRecovery(int id) {
         SessionStateValue value = sessionStateDelta[id];
-        if ((null == value || null == value.getData()) && useConfiguredIsolationState
-                && null != configuredIsolationState) {
-            value = configuredIsolationState[id];
-        }
-        return value;
+        return (null == value || null == value.getData())
+                && null != configuredIsolationState ? configuredIsolationState[id] : value;
     }
 
     boolean isSessionRecoverable() {
@@ -434,9 +423,6 @@ class SessionStateTable {
 
     public void reset() {
         resetCalled = true;
-        // An unchanged checkout SET may not emit SESSIONSTATE after reset. Recover its configured value,
-        // but never restore other previous-borrower settings; newer server updates always take precedence.
-        useConfiguredIsolationState = true;
         sessionStateDelta = new SessionStateValue[SESSION_STATE_ID_MAX];
         unRecoverableSessionStateCount = new AtomicInteger(0);
     }
