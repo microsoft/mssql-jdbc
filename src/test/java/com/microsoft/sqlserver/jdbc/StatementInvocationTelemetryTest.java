@@ -18,6 +18,8 @@ import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** Exercises public JDBC boundaries without opening a socket or executing SQL. */
 class StatementInvocationTelemetryTest {
@@ -41,6 +43,84 @@ class StatementInvocationTelemetryTest {
     @AfterEach
     void cleanup() {
         PerformanceLog.unregisterCallback();
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1, 2, 3, 4})
+    void updateCountOverflowFailsThePublicInvocationNotTheSuccessfulAttempt(int variant) throws Exception {
+        for (long count : new long[] {(long) Integer.MAX_VALUE + 1, (long) Integer.MIN_VALUE - 1}) {
+            collector.ends.clear();
+            connection.updateCount = count;
+            SQLServerStatement statement = updateStatement(variant);
+            SQLServerException failure = assertThrows(SQLServerException.class, () -> executeUpdate(statement, variant));
+            assertEquals(SQLServerException.getErrString("R_updateCountOutofRange"), failure.getMessage());
+            assertUpdateInvocation(statement, "failure", failure);
+            assertEquals("success", ends(PerformanceActivity.STATEMENT_ATTEMPT).get(0).getAttributes()
+                    .get("mssql.statement.attempt_outcome"));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1, 2, 3, 4})
+    void publicUpdateSuccessPreservesIntBoundariesAndStatementReuse(int variant) throws Exception {
+        SQLServerStatement statement = updateStatement(variant);
+        for (long count : new long[] {Integer.MIN_VALUE, -1, 0, Integer.MAX_VALUE}) {
+            collector.ends.clear();
+            connection.updateCount = count;
+            assertEquals((int) count, executeUpdate(statement, variant));
+            assertUpdateInvocation(statement, "success", null);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1, 2, 3, 4})
+    void publicUpdatePreservesExecutionFailure(int variant) throws Exception {
+        SQLServerStatement statement = updateStatement(variant);
+        connection.updateCount = 0L;
+        connection.executionFailure = new SQLServerException("SECRET execution failure", null);
+        SQLServerException failure = assertThrows(SQLServerException.class, () -> executeUpdate(statement, variant));
+        assertSame(connection.executionFailure, failure);
+        assertUpdateInvocation(statement, "failure", failure);
+        assertEquals("failure", ends(PerformanceActivity.STATEMENT_ATTEMPT).get(0).getAttributes()
+                .get("mssql.statement.attempt_outcome"));
+    }
+
+    private SQLServerStatement updateStatement(int variant) throws Exception {
+        return variant == 4 ? prepared()
+                            : new SQLServerStatement(connection, ResultSet.TYPE_FORWARD_ONLY,
+                                    ResultSet.CONCUR_READ_ONLY, SQLServerStatementColumnEncryptionSetting.USE_CONNECTION_SETTING);
+    }
+
+    private int executeUpdate(SQLServerStatement statement, int variant) throws SQLException {
+        String sql = "UPDATE test SET x = 1";
+        switch (variant) {
+            case 0:
+                return statement.executeUpdate(sql);
+            case 1:
+                return statement.executeUpdate(sql, Statement.RETURN_GENERATED_KEYS);
+            case 2:
+                return statement.executeUpdate(sql, new int[] {1});
+            case 3:
+                return statement.executeUpdate(sql, new String[] {"x"});
+            default:
+                return ((SQLServerPreparedStatement) statement).executeUpdate();
+        }
+    }
+
+    private void assertUpdateInvocation(SQLServerStatement statement, String outcome, Exception failure) {
+        List<PerformanceLogEvent> roots = ends(PerformanceActivity.STATEMENT_INVOCATION);
+        assertEquals(1, roots.size());
+        PerformanceLogEvent root = roots.get(0);
+        assertEquals(outcome, root.getAttributes().get("mssql.statement.outcome"));
+        assertSame(failure, root.getException());
+        assertEquals("execute_update", root.getAttributes().get("mssql.statement.api"));
+        assertEquals(1L, root.getAttributes().get("mssql.statement.attempt_count"));
+        assertEquals(0L, root.getAttributes().get("mssql.statement.retry_count"));
+        List<PerformanceLogEvent> attempts = ends(PerformanceActivity.STATEMENT_ATTEMPT);
+        assertEquals(1, attempts.size());
+        assertEquals(root.getScopeId(), attempts.get(0).getParentScopeId());
+        assertSame(root, collector.ends.get(collector.ends.size() - 1));
+        assertNull(StatementPerformanceState.current(statement));
     }
 
     @Test
@@ -241,6 +321,8 @@ class StatementInvocationTelemetryTest {
 
     private static class StubConnection extends SQLServerConnection {
         SQLServerStatement metadataStatement;
+        Long updateCount;
+        SQLServerException executionFailure;
 
         StubConnection() throws SQLServerException {
             super("test");
@@ -258,9 +340,20 @@ class StatementInvocationTelemetryTest {
         @Override
         boolean executeCommand(TDSCommand command) throws SQLServerException {
             try {
+                if (updateCount != null) {
+                    Field field = command.getClass().getDeclaredField("stmt");
+                    field.setAccessible(true);
+                    ((SQLServerStatement) field.get(command)).updateCount = updateCount;
+                    if (executionFailure != null) {
+                        throw executionFailure;
+                    }
+                    return false;
+                }
                 set(command.getClass(), command, "updateCounts", new long[] {1, -3});
                 set(command.getClass(), command, "batchException", new SQLServerException("SECRET", null));
                 return false;
+            } catch (SQLServerException e) {
+                throw e;
             } catch (Exception e) {
                 throw new AssertionError(e);
             }

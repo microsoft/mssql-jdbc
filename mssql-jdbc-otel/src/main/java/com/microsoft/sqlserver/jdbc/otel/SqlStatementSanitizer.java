@@ -16,15 +16,6 @@ final class SqlStatementSanitizer {
         if (sql == null || sql.isEmpty() || sql.length() > MAX_INPUT) {
             return null;
         }
-        String trimmed = sql.trim();
-        if (trimmed.regionMatches(true, 0, "exec", 0, 4)
-                && (trimmed.length() == 4 || Character.isWhitespace(trimmed.charAt(4)))) {
-            return null;
-        }
-        if (trimmed.regionMatches(true, 0, "execute", 0, 7)
-                && (trimmed.length() == 7 || Character.isWhitespace(trimmed.charAt(7)))) {
-            return null;
-        }
         StringBuilder output = new StringBuilder(Math.min(sql.length(), MAX_OUTPUT));
         int length = sql.length();
         for (int i = 0; i < length && output.length() < MAX_OUTPUT; ) {
@@ -84,6 +75,22 @@ final class SqlStatementSanitizer {
             } else if (Character.isWhitespace(current)) {
                 appendSpace(output);
                 i++;
+            } else if (isIdentifierPart(current)) {
+                int end = i + 1;
+                while (end < length && isIdentifierPart(sql.charAt(end))) {
+                    end++;
+                }
+                // Procedure arguments may be unquoted secrets. Reject EXEC/EXECUTE anywhere in the batch,
+                // but not inside comments, quoted tokens, or longer identifiers (including variables).
+                int tokenLength = end - i;
+                if ((tokenLength == 4 && sql.regionMatches(true, i, "exec", 0, 4))
+                        || (tokenLength == 7 && sql.regionMatches(true, i, "execute", 0, 7))) {
+                    return null;
+                }
+                if (!appendBounded(output, sql, i, end)) {
+                    return null;
+                }
+                i = end;
             } else {
                 output.append(current);
                 i++;
@@ -157,7 +164,7 @@ final class SqlStatementSanitizer {
     }
 
     private static boolean isIdentifierPart(char value) {
-        return Character.isLetterOrDigit(value) || value == '_' || value == '$' || value == '#';
+        return Character.isLetterOrDigit(value) || value == '_' || value == '$' || value == '#' || value == '@';
     }
 
     private static void appendMask(StringBuilder output) {

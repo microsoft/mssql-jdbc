@@ -700,18 +700,26 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
 
         checkClosed();
         connection.unprepareUnreferencedPreparedStatementHandles(false);
-        executeStatement(new PrepStmtExecCmd(this, EXECUTE_UPDATE));
+        PrepStmtExecCmd command = new PrepStmtExecCmd(this, EXECUTE_UPDATE);
+        try (PerformanceLog.Scope invocation = PerformanceLog.createStatementInvocationScope(this, userSQL)) {
+            try {
+                executeStatement(command);
 
-        // this shouldn't happen, caller probably meant to call executeLargeUpdate
-        if (updateCount < Integer.MIN_VALUE || updateCount > Integer.MAX_VALUE)
-            SQLServerException.makeFromDriverError(connection, this,
-                    SQLServerException.getErrString("R_updateCountOutofRange"), null, true);
+                // this shouldn't happen, caller probably meant to call executeLargeUpdate
+                if (updateCount < Integer.MIN_VALUE || updateCount > Integer.MAX_VALUE)
+                    SQLServerException.makeFromDriverError(connection, this,
+                            SQLServerException.getErrString("R_updateCountOutofRange"), null, true);
 
-        if (loggerExternal.isLoggable(Level.FINER)) {
-            loggerExternal.exiting(getClassNameLogging(), "executeUpdate", updateCount);
+                if (loggerExternal.isLoggable(Level.FINER)) {
+                    loggerExternal.exiting(getClassNameLogging(), "executeUpdate", updateCount);
+                }
+
+                return (int) updateCount;
+            } catch (SQLException e) {
+                invocation.setException(e);
+                throw e;
+            }
         }
-
-        return (int) updateCount;
     }
 
     @Override
