@@ -4133,8 +4133,7 @@ final class ServerDTVImpl extends DTVImpl {
                 collation = tdsReader.readCollation();
                 typeInfo.setSQLCollation(collation);
                 maxLength = tdsReader.readUnsignedShort();
-                if (maxLength > DataTypes.SHORT_VARTYPE_MAX_BYTES || expectedValueLength < 0
-                        || expectedValueLength > DataTypes.SHORT_VARTYPE_MAX_BYTES)
+                if (maxLength > DataTypes.SHORT_VARTYPE_MAX_BYTES)
                     tdsReader.throwInvalidTDS();
                 typeInfo.setDisplaySize(maxLength);
                 typeInfo.setPrecision(maxLength);
@@ -4155,8 +4154,7 @@ final class ServerDTVImpl extends DTVImpl {
                 collation = tdsReader.readCollation();
                 typeInfo.setSQLCollation(collation);
                 maxLength = tdsReader.readUnsignedShort();
-                if (maxLength > DataTypes.SHORT_VARTYPE_MAX_BYTES || 0 != maxLength % 2 || expectedValueLength < 0
-                        || expectedValueLength > DataTypes.SHORT_VARTYPE_MAX_BYTES)
+                if (maxLength > DataTypes.SHORT_VARTYPE_MAX_BYTES || 0 != maxLength % 2)
                     tdsReader.throwInvalidTDS();
                 typeInfo.setDisplaySize(maxLength / 2);
                 typeInfo.setPrecision(maxLength / 2);
@@ -4231,8 +4229,7 @@ final class ServerDTVImpl extends DTVImpl {
                     jdbcType = JDBCType.VARBINARY;
                 maxLength = tdsReader.readUnsignedShort();
                 internalVariant.setMaxLength(maxLength);
-                if (maxLength > DataTypes.SHORT_VARTYPE_MAX_BYTES || expectedValueLength < 0
-                        || expectedValueLength > DataTypes.SHORT_VARTYPE_MAX_BYTES)
+                if (maxLength > DataTypes.SHORT_VARTYPE_MAX_BYTES)
                     tdsReader.throwInvalidTDS();
                 typeInfo.setDisplaySize(2 * maxLength);
                 typeInfo.setPrecision(maxLength);
