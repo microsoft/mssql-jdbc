@@ -31,6 +31,8 @@ import javax.naming.Reference;
 
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledForJreRange;
+import org.junit.jupiter.api.condition.JRE;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -237,8 +239,10 @@ public class SQLServerDataSourceLoggingTest {
 
     /**
      * Sharing the classification must not make driver-only URL parsing depend on the optional JNDI module.
+     * Java 8 has no module system, so this check only applies to Java 9 and later.
      */
     @Test
+    @EnabledForJreRange(min = JRE.JAVA_9, disabledReason = "Java 8 has no module system or --limit-modules option")
     public void testDriverUrlParsingWithoutNamingModule() throws Exception {
         String executable = System.getProperty("os.name").startsWith("Windows") ? "java.exe" : "java";
         String java = Paths.get(System.getProperty("java.home"), "bin", executable).toString();
