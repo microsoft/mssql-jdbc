@@ -6938,8 +6938,9 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
             tdsReader.readUnsignedByte(); // token type
             long dataLength = tdsReader.readUnsignedInt();
             if (dataLength < 7 || dataLength > MAX_TOKEN_DATA_LENGTH) {
-                if (connectionlogger.isLoggable(Level.SEVERE))
+                if (connectionlogger.isLoggable(Level.SEVERE)) {
                     connectionlogger.severe(toString() + " SESSIONSTATE token stream length is invalid.");
+                }
                 sessionRecovery.getSessionStateTable().setMasterRecoveryDisabled(true);
                 tdsReader.throwInvalidTDS();
             }
@@ -6968,8 +6969,9 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
                 }
 
                 if (declaredStateLength > dataLength - dataBytesRead) {
-                    if (connectionlogger.isLoggable(Level.SEVERE))
+                    if (connectionlogger.isLoggable(Level.SEVERE)) {
                         connectionlogger.severe(toString() + " Session state value length exceeds the token data.");
+                    }
                     sessionRecovery.getSessionStateTable().setMasterRecoveryDisabled(true);
                     tdsReader.throwInvalidTDS();
                 }
