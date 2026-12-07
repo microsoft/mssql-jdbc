@@ -4,7 +4,6 @@
  */
 package com.microsoft.sqlserver.jdbc.otel;
 
-import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -32,6 +31,7 @@ import com.microsoft.sqlserver.jdbc.PerformanceActivity;
 import com.microsoft.sqlserver.jdbc.PerformanceLogCallback;
 import com.microsoft.sqlserver.jdbc.PerformanceLogEvent;
 import com.microsoft.sqlserver.jdbc.SQLServerDriver;
+import com.microsoft.sqlserver.jdbc.UserOtelSpanAttributeFilters;
 import com.microsoft.sqlserver.jdbc.UserOtelTelemetryProvider;
 
 import io.opentelemetry.api.OpenTelemetry;
@@ -178,82 +178,31 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
     private static final class Options {
         final Key key;
         final int level;
-        final BigDecimal connectionThreshold;
-        final BigDecimal statementThreshold;
         final long id = ROUTES.incrementAndGet();
-        final List<SpanAttributeFilter> spanAttributeFilters;
+        final UserOtelSpanAttributeFilters spanAttributeFilters;
         final boolean failOnError;
 
         Options(Properties options) {
             ClassLoader loader = Thread.currentThread().getContextClassLoader();
+            int interval = Integer.parseInt(options.getProperty("otelMetricExportIntervalSeconds", "60").trim());
+            if (interval <= 0) {
+                throw new IllegalArgumentException();
+            }
             key = new Key(options.getProperty("otelEndpoint"), options.getProperty("otelAccessTokenCallback"),
-                    loader == null ? UserEndpointTelemetryProvider.class.getClassLoader() : loader);
+                    loader == null ? UserEndpointTelemetryProvider.class.getClassLoader() : loader, interval);
             level = Integer.parseInt(options.getProperty("otelLogLevel", "0"));
             if (level < 0 || level > 2 || key.endpoint == null) {
                 throw new IllegalArgumentException();
             }
-            connectionThreshold = threshold(options, "otelConnectionSpanDurationThreshold");
-            statementThreshold = threshold(options, "otelStatementSpanDurationThreshold");
-            spanAttributeFilters = parseSpanAttributeFilters(options);
+            spanAttributeFilters = UserOtelSpanAttributeFilters.parse(options.getProperty("otelSpanAttributeFilters"));
             failOnError = Boolean.parseBoolean(options.getProperty("otelTelemetryFailOnError", "false"));
         }
 
-        private static BigDecimal threshold(Properties options, String key) {
-            String value = options.getProperty(key);
-            if (value == null) {
-                return null;
-            }
-            // Core normalization uses stripTrailingZeros().toString(), which can produce scientific notation.
-            BigDecimal seconds = new BigDecimal(value.trim());
-            BigDecimal nanos = seconds.scaleByPowerOfTen(9);
-            if (seconds.signum() < 0 || nanos.compareTo(BigDecimal.valueOf(Long.MAX_VALUE)) > 0) {
-                throw new IllegalArgumentException();
-            }
-            return nanos;
-        }
-
-        private static List<SpanAttributeFilter> parseSpanAttributeFilters(Properties options) {
-            String raw = options.getProperty("otelSpanAttributeFilters");
-            if (raw == null) {
-                return Collections.emptyList();
-            }
-            String value = raw.trim();
-            if (value.startsWith("{") && value.endsWith("}")) {
-                value = value.substring(1, value.length() - 1).trim();
-            }
-            List<SpanAttributeFilter> filters = new ArrayList<>();
-            for (String entry : value.split(",", -1)) {
-                String trimmed = entry.trim();
-                Operator[] operators = {Operator.GREATER_EQUAL, Operator.LESS_EQUAL, Operator.NOT_EQUAL,
-                        Operator.GREATER_THAN, Operator.LESS_THAN, Operator.EQUAL};
-                for (Operator operator : operators) {
-                    int position = trimmed.indexOf(operator.text);
-                    if (position > 0) {
-                        String key = trimmed.substring(0, position).trim();
-                        String expected = trimmed.substring(position + operator.text.length()).trim();
-                        filters.add(new SpanAttributeFilter(key, operator, expected));
-                        break;
-                    }
-                }
-            }
-            return Collections.unmodifiableList(filters);
-        }
-
-        boolean traces(PerformanceLogEvent root) {
-            BigDecimal threshold = root.getStatementId() == 0 ? connectionThreshold : statementThreshold;
+        boolean traces(PerformanceLogEvent root, Tree tree) {
             if (level == 0 || (level == 1 && !root.hasException())) {
                 return false;
             }
-            if (threshold != null
-                    && BigDecimal.valueOf(root.getDurationNanos()).compareTo(threshold) <= 0) {
-                return false;
-            }
-            for (SpanAttributeFilter filter : spanAttributeFilters) {
-                if (!filter.matches(root)) {
-                    return false;
-                }
-            }
-            return true;
+            return spanAttributeFilters.matches(root, tree.events);
         }
     }
 
@@ -261,11 +210,13 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
         final String endpoint;
         final String callback;
         final ClassLoader loader;
+        final int metricExportIntervalSeconds;
 
-        Key(String endpoint, String callback, ClassLoader loader) {
+        Key(String endpoint, String callback, ClassLoader loader, int metricExportIntervalSeconds) {
             this.endpoint = endpoint;
             this.callback = callback;
             this.loader = loader;
+            this.metricExportIntervalSeconds = metricExportIntervalSeconds;
         }
 
         @Override
@@ -274,13 +225,13 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
                 return false;
             }
             Key key = (Key) other;
-            return loader == key.loader && Objects.equals(endpoint, key.endpoint)
-                    && Objects.equals(callback, key.callback);
+            return loader == key.loader && metricExportIntervalSeconds == key.metricExportIntervalSeconds
+                    && Objects.equals(endpoint, key.endpoint) && Objects.equals(callback, key.callback);
         }
 
         @Override
         public int hashCode() {
-            return Objects.hash(endpoint, callback, System.identityHashCode(loader));
+            return Objects.hash(endpoint, callback, System.identityHashCode(loader), metricExportIntervalSeconds);
         }
     }
 
@@ -504,7 +455,7 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
                 if (event.getParentScopeId() == 0) {
                     trees.remove(key);
                     if (!tree.overflow && tree.starts.size() == tree.events.size() && epoch == lossEpoch.get()
-                            && options.traces(event)) {
+                            && options.traces(event, tree)) {
                         pipeline.traces(tree, event, maskedSql);
                     }
                 }
@@ -572,8 +523,9 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
                         .setEndpoint(configuration.metricsEndpoint).setHeaders(configuration)
                         .setConnectTimeout(EXPORT_TIMEOUT).setTimeout(EXPORT_TIMEOUT).setRetryPolicy(null).build());
                 metricDelivery = (SafeMetrics) metricExporter;
-                meterProvider = SdkMeterProvider.builder().setResource(resource).registerMetricReader(
-                        PeriodicMetricReader.builder(metricExporter).setInterval(Duration.ofSeconds(60)).build())
+                meterProvider = SdkMeterProvider.builder().setResource(resource)
+                        .registerMetricReader(PeriodicMetricReader.builder(metricExporter)
+                                .setInterval(Duration.ofSeconds(key.metricExportIntervalSeconds)).build())
                         .build();
                 traces = traceProvider;
                 exports = new TreeExporter(spanExporter);
@@ -652,20 +604,12 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
             List<PerformanceLogEvent> ordered = new ArrayList<>(tree.events);
             Collections.reverse(ordered);
             boolean statement = root.getStatementId() != 0;
-            String prefix = statement ? "mssql.driver.statement." : "mssql.driver.connection.";
             for (PerformanceLogEvent event : ordered) {
                 boolean isRoot = event.getParentScopeId() == 0;
                 Span parentSpan = spans.get(event.getParentScopeId());
                 Context parent = Context.root().with(isRoot ? Span.wrap(tree.parent) : parentSpan);
-                String phase;
-                if (isRoot) {
-                    phase = statement ? "execute" : "open";
-                } else if (statement) {
-                    phase = StatementAttributePolicy.phase(event.getPhase());
-                } else {
-                    phase = "attempt".equals(event.getPhase()) ? "attempt"
-                                                               : ConnectionAttributePolicy.phase(event.getPhase());
-                }
+                String spanName = UserOtelSpanAttributeFilters.spanName(event);
+                String phase = spanName.substring(spanName.lastIndexOf('.') + 1);
                 Map<String, Object> metadata = event.getAttributes();
                 if (metadata.containsKey("db.query.text")) {
                     metadata = new LinkedHashMap<>(metadata);
@@ -683,7 +627,7 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
                     attributes = ConnectionAttributePolicy.span(metadata, isRoot,
                             event.getActivity() == PerformanceActivity.CONNECTION_ATTEMPT, phase, null);
                 }
-                SpanBuilder builder = tracer.spanBuilder(prefix + phase).setParent(parent)
+                SpanBuilder builder = tracer.spanBuilder(spanName).setParent(parent)
                         .setSpanKind(isRoot ? SpanKind.CLIENT : SpanKind.INTERNAL)
                         .setStartTimestamp(event.getStartEpochNanos(), TimeUnit.NANOSECONDS)
                         .setAllAttributes(attributes).setAttribute("mssql.activity", event.getActivity().name());
@@ -975,76 +919,4 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
         return completion;
     }
 
-    private enum Operator {
-        EQUAL("="), NOT_EQUAL("!="), GREATER_THAN(">"), GREATER_EQUAL(">="), LESS_THAN("<"), LESS_EQUAL("<=");
-        final String text;
-        Operator(String text) { this.text = text; }
-    }
-
-    private static final class SpanAttributeFilter {
-        private final String key;
-        private final Operator operator;
-        private final String expected;
-
-        SpanAttributeFilter(String key, Operator operator, String expected) {
-            this.key = key;
-            this.operator = operator;
-            this.expected = expected;
-        }
-
-        boolean matches(PerformanceLogEvent root) {
-            if ("mssql.span.duration".equals(key)) {
-                BigDecimal actualNanos = BigDecimal.valueOf(root.getDurationNanos());
-                BigDecimal expectedNanos;
-                try {
-                    expectedNanos = new BigDecimal(expected).scaleByPowerOfTen(9);
-                } catch (NumberFormatException e) {
-                    return false;
-                }
-                return compare(actualNanos, expectedNanos, operator);
-            }
-            Object actual = root.getAttributes().get(key);
-            if (actual == null) {
-                return false;
-            }
-            if (actual instanceof Number) {
-                BigDecimal actualNumber;
-                if (actual instanceof Long) {
-                    actualNumber = BigDecimal.valueOf(((Long) actual).longValue());
-                } else if (actual instanceof Integer) {
-                    actualNumber = BigDecimal.valueOf(((Integer) actual).intValue());
-                } else {
-                    actualNumber = new BigDecimal(actual.toString());
-                }
-                BigDecimal expectedNumber;
-                try {
-                    expectedNumber = new BigDecimal(expected);
-                } catch (NumberFormatException e) {
-                    return false;
-                }
-                return compare(actualNumber, expectedNumber, operator);
-            }
-            String actualText;
-            if (actual instanceof Boolean) {
-                actualText = actual.toString();
-            } else if (actual instanceof String) {
-                actualText = (String) actual;
-            } else {
-                actualText = actual.toString();
-            }
-            int equality = actualText.equals(expected) ? 0 : 1;
-            return operator == Operator.EQUAL ? equality == 0 : operator == Operator.NOT_EQUAL ? equality != 0 : false;
-        }
-
-        private static boolean compare(BigDecimal actual, BigDecimal expected, Operator operator) {
-            int compared = actual.compareTo(expected);
-            if (operator == Operator.EQUAL) return compared == 0;
-            if (operator == Operator.NOT_EQUAL) return compared != 0;
-            if (operator == Operator.GREATER_THAN) return compared > 0;
-            if (operator == Operator.GREATER_EQUAL) return compared >= 0;
-            if (operator == Operator.LESS_THAN) return compared < 0;
-            if (operator == Operator.LESS_EQUAL) return compared <= 0;
-            return false;
-        }
-    }
 }

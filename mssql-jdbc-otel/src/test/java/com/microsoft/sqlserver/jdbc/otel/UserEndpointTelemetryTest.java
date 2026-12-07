@@ -134,15 +134,14 @@ class UserEndpointTelemetryTest {
     }
 
     @Test
-    void strictDecimalThresholdsIncludeFailedRootsAndAbsentDiffersFromZero() throws Exception {
+    void scopedDecimalDurationFiltersIncludeFailedRootsAndAbsentDiffersFromZero() throws Exception {
         for (boolean statement : new boolean[] {false, true}) {
             for (String threshold : new String[] {"absent", "0", "0.0000000105", "0.000000011"}) {
                 try (Collector collector = new Collector()) {
                     Properties options = collector.options(2);
                     if (!"absent".equals(threshold)) {
-                        options.setProperty(statement ? "otelStatementSpanDurationThreshold"
-                                                      : "otelConnectionSpanDurationThreshold",
-                                threshold);
+                        options.setProperty("otelSpanAttributeFilters",
+                                "{" + rootSpanName(statement) + ":duration>" + threshold + "}");
                     }
                     PerformanceLogCallback callback = provider().create(options);
                     tree(callback, 100, statement, true, "absent".equals(threshold) || "0".equals(threshold) ? 0 : 11);
@@ -158,13 +157,15 @@ class UserEndpointTelemetryTest {
     }
 
     @Test
-    void thresholdBoundariesArePerRootKindAndCombineWithFailureFiltering() throws Exception {
+    void scopedDurationBoundariesArePerRootKindAndCombineWithFailureFiltering() throws Exception {
         for (int level : new int[] {1, 2}) {
             for (boolean statement : new boolean[] {false, true}) {
                 try (Collector collector = new Collector()) {
                     Properties options = collector.options(level);
-                    options.setProperty("otelConnectionSpanDurationThreshold", statement ? "100" : "0.000000010");
-                    options.setProperty("otelStatementSpanDurationThreshold", statement ? "0.000000010" : "100");
+                    options.setProperty("otelSpanAttributeFilters",
+                            "{mssql.driver.connection.open:duration>" + (statement ? "100" : "0.000000010")
+                                    + ",mssql.driver.statement.execute:duration>" + (statement ? "0.000000010" : "100")
+                                    + "}");
                     PerformanceLogCallback callback = provider().create(options);
                     long id = 1;
                     for (boolean failed : new boolean[] {false, true}) {
@@ -186,20 +187,22 @@ class UserEndpointTelemetryTest {
     }
 
     @Test
-    void coreNormalizedThresholdsReachTheSpiAndPreserveStrictNanosecondBoundaries() throws Exception {
+    void coreNormalizedFiltersReachTheSpiAndPreserveStrictNanosecondBoundaries() throws Exception {
         for (boolean statement : new boolean[] {false, true}) {
             try (Collector collector = new Collector()) {
-                String name = statement ? "otelStatementSpanDurationThreshold" : "otelConnectionSpanDurationThreshold";
+                String name = "otelSpanAttributeFilters";
                 long id = 100;
                 for (String seconds : new String[] {"10", "0.000000001", "9223372036.854775807"}) {
                     Properties raw = collector.options(2);
-                    raw.setProperty(name, seconds);
+                    raw.setProperty(name, "{" + rootSpanName(statement) + ":duration>" + seconds + "}");
                     Properties normalized = ConnectionEventFixture.userOptions(raw);
-                    assertEquals(new java.math.BigDecimal(seconds).stripTrailingZeros().toString(),
+                    assertEquals(
+                            "{" + rootSpanName(statement) + ":duration>"
+                                    + new java.math.BigDecimal(seconds).stripTrailingZeros().toString() + "}",
                             normalized.getProperty(name));
                     PerformanceLogCallback callback = provider().create(normalized);
                     assertNotNull(callback,
-                            "Core-normalized threshold must be accepted: " + normalized.getProperty(name));
+                            "Core-normalized filters must be accepted: " + normalized.getProperty(name));
                     long nanos = new java.math.BigDecimal(seconds).scaleByPowerOfTen(9).longValueExact();
                     tree(callback, id++, statement, true, nanos);
                     if (nanos != Long.MAX_VALUE) {
@@ -219,10 +222,10 @@ class UserEndpointTelemetryTest {
     }
 
     @Test
-    void normalizedThresholdDoesNotSilentlyDisableRealConnectionMetrics() throws Exception {
+    void normalizedFiltersDoNotSilentlyDisableRealConnectionMetrics() throws Exception {
         try (Collector collector = new Collector()) {
             Properties options = collector.options(2);
-            options.setProperty("otelConnectionSpanDurationThreshold", "10");
+            options.setProperty("otelSpanAttributeFilters", "{mssql.driver.connection.open:duration>10}");
             options.setProperty("portNumber", "invalid");
             assertThrows(SQLException.class, () -> new SQLServerDriver().connect("jdbc:sqlserver://", options));
             flush();
@@ -543,14 +546,14 @@ class UserEndpointTelemetryTest {
     }
 
     @Test
-    void invalidNegativeThresholdsAreRejectedAndUnsampledParentsSuppressEntireStatementTrees() throws Exception {
+    void invalidScopedDurationsAreRejectedAndUnsampledParentsSuppressEntireStatementTrees() throws Exception {
         try (Collector collector = new Collector()) {
-            for (String name : new String[] {"otelConnectionSpanDurationThreshold",
-                    "otelStatementSpanDurationThreshold"}) {
+            for (boolean statement : new boolean[] {false, true}) {
                 Properties options = collector.options(2);
                 for (String value : new String[] {"-0.1", "-1E-9", "9223372036.854775808", "1E+100", "NaN",
                         "1E+2147483647"}) {
-                    options.setProperty(name, value);
+                    options.setProperty("otelSpanAttributeFilters",
+                            "{" + rootSpanName(statement) + ":duration>" + value + "}");
                     assertNull(provider().create(options), value);
                 }
             }
@@ -1246,6 +1249,10 @@ class UserEndpointTelemetryTest {
         }
     }
 
+    private static String rootSpanName(boolean statement) {
+        return statement ? "mssql.driver.statement.execute" : "mssql.driver.connection.open";
+    }
+
     static void tree(PerformanceLogCallback callback, long id, boolean statement, boolean failed,
             long duration) throws Exception {
         PerformanceActivity root = statement ? PerformanceActivity.STATEMENT_INVOCATION
@@ -1471,5 +1478,189 @@ class UserEndpointTelemetryTest {
         } finally {
             cleanup();
         }
+    }
+
+    @Test
+    void scopedChildGroupsQualifyWholeTreesOnlyOnTheSameEndSpan() throws Exception {
+        for (boolean statement : new boolean[] {false, true}) {
+            try (Collector collector = new Collector()) {
+                String childName = statement ? "mssql.driver.statement.attempt" : "mssql.driver.connection.dns";
+                String attribute = statement ? "mssql.statement.attempt_reason" : "mssql.connection.attempt";
+                String expected = statement ? "configurable_retry" : "2";
+                Properties options = collector.options(2);
+                options.setProperty("otelSpanAttributeFilters", "{" + childName + ":duration>0.000000010," + childName
+                        + ":duration<0.000000030," + childName + ":" + attribute + "=" + expected + "}");
+                PerformanceLogCallback callback = provider().create(ConnectionEventFixture.userOptions(options));
+                Map<String, Object> wrong = Collections.singletonMap(attribute, statement ? "initial" : 1L);
+                Map<String, Object> right = Collections.singletonMap(attribute, statement ? "configurable_retry" : 2L);
+                filteredTree(callback, 1, statement, new long[] {20, 5}, java.util.Arrays.asList(wrong, right));
+                flush();
+                assertTrue(collector.spans().isEmpty(), "Predicates on different child END spans cannot combine");
+                filteredTree(callback, 2, statement, new long[] {20, 20}, java.util.Arrays.asList(wrong, right));
+                flush();
+                assertEquals(3, collector.spans().size(), "Retain root and both children, not just matching child");
+                assertEquals(1, occurrences(collector.body("/v1/traces"), rootSpanName(statement)));
+                assertEquals(2, occurrences(collector.body("/v1/traces"), childName));
+                assertEquals(2, collector.counter("db.client.operation.count",
+                        statement ? "statement.execute" : "connection.open"));
+                assertEquals(4, collector.counter("db.client.operation.count",
+                        statement ? "statement.attempt" : "connection.dns"));
+            } finally {
+                cleanup();
+            }
+        }
+    }
+
+    @Test
+    void otherKindGroupsDoNotFilterRootsAndMissingOwnChildrenDoNotMatch() throws Exception {
+        for (boolean statement : new boolean[] {false, true}) {
+            try (Collector collector = new Collector()) {
+                Properties options = collector.options(2);
+                String child = statement ? "mssql.driver.statement.server_call" : "mssql.driver.connection.tls";
+                options.setProperty("otelSpanAttributeFilters", "{" + child + ":duration>0}");
+                PerformanceLogCallback callback = provider().create(options);
+                tree(callback, 1, statement, false, 100);
+                tree(callback, 2, !statement, false, 100);
+                flush();
+                assertEquals(2, collector.spans().size());
+                assertEquals(0, occurrences(collector.body("/v1/traces"), rootSpanName(statement)));
+                assertEquals(1, occurrences(collector.body("/v1/traces"), rootSpanName(!statement)));
+                assertEquals(1, collector.counter("db.client.operation.count", "connection.open"));
+                assertEquals(1, collector.counter("db.client.operation.count", "statement.execute"));
+            } finally {
+                cleanup();
+            }
+        }
+    }
+
+    @Test
+    void scopedGroupsOrTogetherButUnscopedRootPredicatesStillAnd() throws Exception {
+        try (Collector collector = new Collector()) {
+            Properties options = collector.options(2);
+            String scoped = "mssql.driver.statement.server_call:duration>1,"
+                    + "mssql.driver.statement.first_response:duration>0.000000010";
+            options.setProperty("otelSpanAttributeFilters", "{" + scoped + ",mssql.statement.outcome=failure}");
+            PerformanceLogCallback callback = provider().create(options);
+            tree(callback, 1, true, false, 20);
+            tree(callback, 2, true, true, 20);
+            tree(callback, 3, true, true, 10);
+            flush();
+            assertEquals(2, collector.spans().size());
+            assertEquals(1, occurrences(collector.body("/v1/traces"), rootSpanName(true)));
+            assertEquals(3, collector.counter("db.client.operation.count", "statement.execute"));
+            assertEquals(2, collector.counter("db.client.operation.error.count", "statement.execute"));
+        }
+    }
+
+    @Test
+    void matchingChildCannotExportAnIncompleteTree() throws Exception {
+        try (Collector collector = new Collector()) {
+            Properties options = collector.options(2);
+            options.setProperty("otelSpanAttributeFilters", "{mssql.driver.statement.first_response:duration>0}");
+            PerformanceLogCallback callback = provider().create(options);
+            callback.publish(ConnectionEventFixture.userEvent(PerformanceLogEvent.Type.START, 1, 0, 1,
+                    PerformanceActivity.STATEMENT_INVOCATION, true, 0, null));
+            callback.publish(ConnectionEventFixture.userEvent(PerformanceLogEvent.Type.START, 2, 1, 1,
+                    PerformanceActivity.STATEMENT_FIRST_SERVER_RESPONSE, true, 0, null));
+            callback.publish(ConnectionEventFixture.userEvent(PerformanceLogEvent.Type.END, 2, 1, 1,
+                    PerformanceActivity.STATEMENT_FIRST_SERVER_RESPONSE, true, 20, null));
+            callback.publish(ConnectionEventFixture.userEvent(PerformanceLogEvent.Type.START, 3, 1, 1,
+                    PerformanceActivity.STATEMENT_REQUEST_BUILD, true, 0, null));
+            callback.publish(ConnectionEventFixture.userEvent(PerformanceLogEvent.Type.END, 1, 0, 1,
+                    PerformanceActivity.STATEMENT_INVOCATION, true, 100, null));
+            flush();
+            assertTrue(collector.spans().isEmpty());
+            assertEquals(1, collector.counter("db.client.operation.count", "statement.execute"));
+        }
+    }
+
+    @Test
+    void providerRejectsMalformedFiltersAndInvalidIntervalsWithoutCreatingRoutes() throws Exception {
+        try (Collector collector = new Collector()) {
+            for (String value : new String[] {"{}", "{duration==1}", "{duration>1,}",
+                    "{mssql.driver.statement.prepare:duration>1}", "{db.query.text=SECRET}",
+                    "{mssql.statement.outcome>failure}", "{duration>1,duration>2}"}) {
+                Properties options = collector.options(2);
+                options.setProperty("otelSpanAttributeFilters", value);
+                assertNull(provider().create(options), value);
+            }
+            for (String value : new String[] {"", "0", "-1", "2147483648", "1.5", "NaN"}) {
+                Properties options = collector.options(0);
+                options.setProperty("otelMetricExportIntervalSeconds", value);
+                assertNull(provider().create(options), value);
+            }
+        }
+    }
+
+    @Test
+    void intervalParticipatesInPipelineIdentityButLevelsAndFiltersDoNot() throws Exception {
+        try (Collector collector = new Collector()) {
+            Properties defaults = collector.options(0);
+            PerformanceLogCallback first = provider().create(defaults);
+            Properties explicit = collector.options(2);
+            explicit.setProperty("otelMetricExportIntervalSeconds", "60");
+            explicit.setProperty("otelSpanAttributeFilters", "{duration>1}");
+            PerformanceLogCallback same = provider().create(explicit);
+            Properties different = collector.options(0);
+            different.setProperty("otelMetricExportIntervalSeconds", "61");
+            PerformanceLogCallback isolated = provider().create(different);
+            Object firstKey = field(field(first, "options"), "key");
+            Object sameKey = field(field(same, "options"), "key");
+            Object isolatedKey = field(field(isolated, "options"), "key");
+            assertEquals(firstKey, sameKey);
+            assertEquals(firstKey.hashCode(), sameKey.hashCode());
+            assertNotEquals(firstKey, isolatedKey);
+            assertNotEquals(firstKey.hashCode(), isolatedKey.hashCode());
+            tree(first, 1, false, false, 10);
+            tree(same, 2, true, false, 10);
+            tree(isolated, 3, false, false, 10);
+            flush();
+            Object owner = field(first, "owner");
+            java.util.concurrent.CompletableFuture<Map<?, ?>> snapshot = new java.util.concurrent.CompletableFuture<>();
+            assertTrue(offer(owner, () -> {
+                try {
+                    snapshot.complete(new java.util.LinkedHashMap<>((Map<?, ?>) field(owner, "endpoints")));
+                } catch (Exception failure) {
+                    snapshot.completeExceptionally(failure);
+                }
+            }));
+            Map<?, ?> pipelines = snapshot.get(WAIT.toMillis(), TimeUnit.MILLISECONDS);
+            assertEquals(2, pipelines.size());
+            assertSame(pipelines.get(firstKey), pipelines.get(sameKey));
+            assertNotSame(pipelines.get(firstKey), pipelines.get(isolatedKey));
+        }
+    }
+
+    @Test
+    void metricReaderUsesConfiguredIntervalWithoutForceFlush() throws Exception {
+        try (Collector collector = new Collector()) {
+            Properties options = collector.options(0);
+            options.setProperty("otelMetricExportIntervalSeconds", "1");
+            tree(provider().create(options), 1, false, false, 10);
+            Request periodic = collector.requests.poll(WAIT.toMillis(), TimeUnit.MILLISECONDS);
+            assertNotNull(periodic, "Configured one-second reader must export without explicit flush");
+            assertEquals("/v1/metrics", periodic.path);
+            assertTrue(periodic.body.contains("db.client.operation.count"));
+            assertTrue(collector.spans().isEmpty());
+        }
+    }
+
+    private static void filteredTree(PerformanceLogCallback callback, long id, boolean statement, long[] durations,
+            List<Map<String, Object>> attributes) throws Exception {
+        PerformanceActivity root = statement ? PerformanceActivity.STATEMENT_INVOCATION
+                                             : PerformanceActivity.CONNECTION;
+        PerformanceActivity child = statement ? PerformanceActivity.STATEMENT_ATTEMPT : PerformanceActivity.DNS;
+        callback.publish(
+                ConnectionEventFixture.userEvent(PerformanceLogEvent.Type.START, id, 0, id, root, statement, 0, null));
+        for (int i = 0; i < durations.length; i++) {
+            long childId = id + 1000 + i;
+            callback.publish(ConnectionEventFixture.withUserAttributes(ConnectionEventFixture.userEvent(
+                    PerformanceLogEvent.Type.START, childId, id, id, child, statement, 0, null), attributes.get(i)));
+            callback.publish(ConnectionEventFixture.withUserAttributes(ConnectionEventFixture
+                    .userEvent(PerformanceLogEvent.Type.END, childId, id, id, child, statement, durations[i], null),
+                    attributes.get(i)));
+        }
+        callback.publish(
+                ConnectionEventFixture.userEvent(PerformanceLogEvent.Type.END, id, 0, id, root, statement, 100, null));
     }
 }

@@ -684,8 +684,6 @@ enum SQLServerDriverStringProperty {
     ACCESS_TOKEN_CALLBACK_CLASS("accessTokenCallbackClass", ""),
     OTEL_ENDPOINT("otelEndpoint", null),
     OTEL_ACCESS_TOKEN_CALLBACK("otelAccessTokenCallback", null),
-    OTEL_CONNECTION_SPAN_DURATION_THRESHOLD("otelConnectionSpanDurationThreshold", null),
-    OTEL_STATEMENT_SPAN_DURATION_THRESHOLD("otelStatementSpanDurationThreshold", null),
     OTEL_SPAN_ATTRIBUTE_FILTERS("otelSpanAttributeFilters", null),
     RETRY_EXEC("retryExec", ""),
     RETRY_CONN("retryConn", ""),
@@ -715,6 +713,7 @@ enum SQLServerDriverStringProperty {
 
 enum SQLServerDriverIntProperty {
     OTEL_LOG_LEVEL("otelLogLevel", 0, 0, 2),
+    OTEL_METRIC_EXPORT_INTERVAL_SECONDS("otelMetricExportIntervalSeconds", 60, 1, Integer.MAX_VALUE),
     PACKET_SIZE("packetSize", TDS.DEFAULT_PACKET_SIZE),
     LOCK_TIMEOUT("lockTimeout", -1),
     LOGIN_TIMEOUT("loginTimeout", 30, 0, 65535),
@@ -1015,13 +1014,11 @@ public final class SQLServerDriver implements java.sql.Driver {
                     false, null),
             new SQLServerDriverPropertyInfo(SQLServerDriverIntProperty.OTEL_LOG_LEVEL.toString(), "0", false,
                     new String[] {"0", "1", "2"}),
-            new SQLServerDriverPropertyInfo(
-                    SQLServerDriverStringProperty.OTEL_CONNECTION_SPAN_DURATION_THRESHOLD.toString(), null, false,
-                    null),
-            new SQLServerDriverPropertyInfo(
-                    SQLServerDriverStringProperty.OTEL_STATEMENT_SPAN_DURATION_THRESHOLD.toString(), null, false, null),
-            new SQLServerDriverPropertyInfo(
-                    SQLServerDriverStringProperty.OTEL_SPAN_ATTRIBUTE_FILTERS.toString(), null, false, null),
+            new SQLServerDriverPropertyInfo(SQLServerDriverIntProperty.OTEL_METRIC_EXPORT_INTERVAL_SECONDS.toString(),
+                    Integer.toString(SQLServerDriverIntProperty.OTEL_METRIC_EXPORT_INTERVAL_SECONDS.getDefaultValue()),
+                    false, null),
+            new SQLServerDriverPropertyInfo(SQLServerDriverStringProperty.OTEL_SPAN_ATTRIBUTE_FILTERS.toString(), null,
+                    false, null),
             new SQLServerDriverPropertyInfo(SQLServerDriverBooleanProperty.OTEL_TELEMETRY_FAIL_ON_ERROR.toString(),
                     Boolean.toString(SQLServerDriverBooleanProperty.OTEL_TELEMETRY_FAIL_ON_ERROR.getDefaultValue()),
                     false, TRUE_FALSE),

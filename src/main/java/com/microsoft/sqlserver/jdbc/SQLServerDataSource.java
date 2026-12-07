@@ -1651,63 +1651,52 @@ public class SQLServerDataSource
     }
 
     /**
-     * Sets the optional connection tree threshold in finite nonnegative decimal seconds, representable as signed-long
-     * nanoseconds. Trees require root duration strictly greater than this value; metrics are unaffected. An unset
-     * threshold does not filter even zero-duration roots. Validation occurs when connecting, including without an
-     * endpoint. Strings preserve decimal precision and distinguish an absent threshold from zero.
+     * Sets the positive integer metric export interval in seconds. Validation occurs when connecting. Different
+     * intervals isolate shared telemetry pipelines; span selection never affects metric aggregation.
      *
      * @param seconds
-     *        decimal seconds; null leaves the current setting unchanged
+     *        interval from 1 through Integer.MAX_VALUE; default 60
      */
-    public void setOtelConnectionSpanDurationThreshold(String seconds) {
-        setStringProperty(connectionProps,
-                SQLServerDriverStringProperty.OTEL_CONNECTION_SPAN_DURATION_THRESHOLD.toString(), seconds);
+    public void setOtelMetricExportIntervalSeconds(int seconds) {
+        setIntProperty(connectionProps, SQLServerDriverIntProperty.OTEL_METRIC_EXPORT_INTERVAL_SECONDS.toString(),
+                seconds);
     }
 
     /**
-     * Returns the optional connection tree threshold in seconds.
+     * Returns the metric export interval in seconds.
      *
-     * @return decimal seconds, or null when unset (no duration filtering)
+     * @return configured interval, or 60 by default
      */
-    public String getOtelConnectionSpanDurationThreshold() {
-        return getStringProperty(connectionProps,
-                SQLServerDriverStringProperty.OTEL_CONNECTION_SPAN_DURATION_THRESHOLD.toString(), null);
+    public int getOtelMetricExportIntervalSeconds() {
+        return getIntProperty(connectionProps,
+                SQLServerDriverIntProperty.OTEL_METRIC_EXPORT_INTERVAL_SECONDS.toString(),
+                SQLServerDriverIntProperty.OTEL_METRIC_EXPORT_INTERVAL_SECONDS.getDefaultValue());
     }
 
     /**
-     * Sets the optional statement tree threshold in finite nonnegative decimal seconds, representable as signed-long
-     * nanoseconds. Trees require root duration strictly greater than this value; metrics are unaffected. An unset
-     * threshold does not filter even zero-duration roots. Validation occurs when connecting, including without an
-     * endpoint. Strings preserve decimal precision and distinguish an absent threshold from zero.
+     * Sets span filters, for example
+     * {@code {mssql.driver.connection.open:duration>0.25,mssql.driver.statement.execute:duration>1}}.
+     * Unscoped predicates AND on the root END. Scoped predicates group by exact emitted span name and AND on the
+     * same candidate END; groups of the root's operation kind OR together. Other kinds do not filter the root.
+     * Missing candidates do not match. Selection retains the complete valid tree; metrics are unaffected. Duration
+     * is nonnegative decimal seconds compared exactly to nanoseconds. Validation occurs when connecting.
      *
-     * @param seconds
-     *        decimal seconds; null leaves the current setting unchanged
+     * @param filters
+     *        predicates using the safe registry in {@link UserOtelSpanAttributeFilters}; null leaves the setting unchanged
      */
-    public void setOtelStatementSpanDurationThreshold(String seconds) {
-        setStringProperty(connectionProps,
-                SQLServerDriverStringProperty.OTEL_STATEMENT_SPAN_DURATION_THRESHOLD.toString(), seconds);
-    }
-
-    /**
-     * Returns the optional statement tree threshold in seconds.
-     *
-     * @return decimal seconds, or null when unset (no duration filtering)
-     */
-    public String getOtelStatementSpanDurationThreshold() {
-        return getStringProperty(connectionProps,
-                SQLServerDriverStringProperty.OTEL_STATEMENT_SPAN_DURATION_THRESHOLD.toString(), null);
-    }
-
-    /** Sets root span attribute filters, for example {mssql.statement.retry_count>=2,mssql.statement.outcome=failure}. */
     public void setOtelSpanAttributeFilters(String filters) {
-        setStringProperty(connectionProps,
-                SQLServerDriverStringProperty.OTEL_SPAN_ATTRIBUTE_FILTERS.toString(), filters);
+        setStringProperty(connectionProps, SQLServerDriverStringProperty.OTEL_SPAN_ATTRIBUTE_FILTERS.toString(),
+                filters);
     }
 
-    /** Returns the configured root span attribute filters. */
+    /**
+     * Returns the configured span attribute filters.
+     *
+     * @return filters, or null when selection is disabled
+     */
     public String getOtelSpanAttributeFilters() {
-        return getStringProperty(connectionProps,
-                SQLServerDriverStringProperty.OTEL_SPAN_ATTRIBUTE_FILTERS.toString(), null);
+        return getStringProperty(connectionProps, SQLServerDriverStringProperty.OTEL_SPAN_ATTRIBUTE_FILTERS.toString(),
+                null);
     }
 
     /**

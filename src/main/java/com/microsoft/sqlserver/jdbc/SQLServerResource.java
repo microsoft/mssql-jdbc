@@ -253,8 +253,7 @@ public final class SQLServerResource extends ListResourceBundle {
         {"R_otelEndpointPropertyDescription", "Optional HTTP or HTTPS user telemetry endpoint, without credentials, query, or fragment. Enables automatic per-connection routing through an installed telemetry provider."},
         {"R_otelAccessTokenCallbackPropertyDescription", "Optional SQLServerAccessTokenCallback class name for user telemetry authentication. Does not enable export without otelEndpoint."},
         {"R_otelLogLevelPropertyDescription", "User telemetry level: 0 (default) metrics only; 1 metrics and failed-root connection/statement trees; 2 metrics and all trees."},
-        {"R_otelConnectionSpanDurationThresholdPropertyDescription", "Optional nonnegative decimal seconds. Export connection trees only when root duration is strictly greater; absent means no duration filtering. Metrics are unaffected."},
-        {"R_otelStatementSpanDurationThresholdPropertyDescription", "Optional nonnegative decimal seconds. Export statement trees only when root duration is strictly greater; absent means no duration filtering. Metrics are unaffected."},
+        {"R_otelMetricExportIntervalSecondsPropertyDescription", "Positive integer metric export interval in seconds; default 60. Different intervals use independent telemetry pipelines."},
         {"R_accessTokenCallbackPropertyDescription", "A SQLServerAccessTokenCallback object which is used to call a callback method to return an access token."},
         {"R_quotedIdentifierPropertyDescription", "Indicates whether quotedIdentifier property is set."},
         {"R_concatNullYieldsNullPropertyDescription", "Indicates whether concatNullYieldsNull property is set."},
@@ -601,7 +600,7 @@ public final class SQLServerResource extends ListResourceBundle {
         {"R_vectorNotSupported", "Vector type is not supported by the server. Enable vector support by setting the vectorTypeSupport connection property."},
         {"R_float16VectorNotSupported", "FLOAT16 vector type is not supported by the server. The server only supports FLOAT32 vectors (vector version 1)."},
         {"R_severeError", "A severe error occurred on the current command.  The results, if any, should be discarded."},
-        {"R_otelSpanAttributeFiltersPropertyDescription", "Comma-separated root span attribute filters in braces, for example {mssql.statement.retry_count>=2,mssql.statement.outcome=failure}. Numeric attributes support comparisons; string and boolean attributes support exact equality and inequality."},
+        {"R_otelSpanAttributeFiltersPropertyDescription", "Comma-separated span predicates, for example {mssql.driver.connection.open:duration>0.25,mssql.driver.statement.execute:duration>1}. Unscoped predicates AND on root; exact-name scoped groups AND on the same END span and OR within the root operation kind. Other kinds are ignored; missing candidates do not match. Matching preserves the complete valid tree; metrics are unaffected. Duration is exact decimal seconds."},
     };
 }
 // @formatter:on

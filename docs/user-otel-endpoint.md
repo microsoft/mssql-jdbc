@@ -25,11 +25,11 @@ programmatic adapter remains a separate configuration path.
 | Metric dimensions and identities | Metrics proposal §3.2 and §4 specify stable dotted activity names and bounded dimensions. | Implemented: `mssql.performance.activity`, operation kind/outcome, statement type/protocol, connection authentication method, retry reason, and schema version, with instrument-specific applicability below. |
 | Histogram boundaries | Metrics proposal §5.3 specifies 17 explicit boundaries from 0.1 ms through 30,000 ms. | Implemented as explicit histogram boundary advice in seconds, not SDK default buckets. |
 | Error accounting | Metrics proposal §3.1 and §5.5 define terminal `failure`, `timeout`, and `canceled` outcomes. | The shared projection resolves bounded terminal outcomes and increments error count for every non-success outcome; count/duration retain the outcome dimension. Exhaustive path validation remains separate. |
-| SDK/configuration ownership | Metrics proposal §3, §6, and §7 describe an application-supplied SDK, opt-in metric configuration, and application-controlled resources. | Intentional automatic-route difference: `otelEndpoint` owns transport selection and enables metrics in a private SDK with fixed `service.name=mssql-jdbc` and a 60-second reader. Scope is now `com.microsoft.sqlserver.jdbc` with driver version. Application/global exporter settings do not configure this route. |
+| SDK/configuration ownership | Metrics proposal §3, §6, and §7 describe an application-supplied SDK, opt-in metric configuration, and application-controlled resources. | Intentional automatic-route difference: `otelEndpoint` owns transport selection and enables metrics in a private SDK with fixed `service.name=mssql-jdbc` and a reader configured by `otelMetricExportIntervalSeconds` (default 60). Scope is `com.microsoft.sqlserver.jdbc` with driver version. Application/global exporter settings do not configure this route. |
 | Statement sampling | Statement proposal keeps the application sampler authoritative. | Parent sampling is honored with `parentBased(alwaysOn())` and whole-tree suppression for a valid unsampled parent; metrics remain eligible. The private SDK does not invoke an application's custom sampler: absent a valid parent, it samples eligible new roots. |
 | Statement SQL metadata | Statement proposal permits conditional root-only masked `db.query.text`. | Implemented through the bounded lexical sanitizer using callback-scoped SQL at root END. The proposal's implementation sequence mentions START; the current callback availability/ownership boundary is END. Raw SQL is never queued. |
 | Diagnostic events | Connection/statement designs describe structured retry, timeout, and authentication diagnostics in addition to originating errors. | Implemented root diagnostic replay with independent name/value allowlists, timestamps within the root, and a 128-event replay bound; origin errors remain on their originating spans. Only actually captured approved events are exported. |
-| Connection trace population and extensions | Connection design describes a failed-open diagnostic MVP and proposed additional lifecycle work, including logical pool acquisition/reset. | Levels and thresholds select automatic-route trees, including successful roots at level 2. Logical pool checkout/reset and session-recovery reconnect trees are not implemented by this route. |
+| Connection trace population and extensions | Connection design describes a failed-open diagnostic MVP and proposed additional lifecycle work, including logical pool acquisition/reset. | Levels and span-name-scoped filters select automatic-route trees, including successful roots at level 2. Logical pool checkout/reset and session-recovery reconnect trees are not implemented by this route. |
 | Dashboard/acceptance coverage | Metrics proposal §8 and §11 include outcome distribution, maximum duration, and broader cardinality/outcome validation. | Live/Grafana dashboards query outcome counts, root retries, per-activity means and percentiles. Exact maximum remains unavailable through classic Prometheus histograms. Source alignment and demo checks do not establish exhaustive acceptance, high-cardinality stress, or deployment parity. |
 
 Source evidence: [automatic SDK setup and span replay](../mssql-jdbc-otel/src/main/java/com/microsoft/sqlserver/jdbc/otel/UserEndpointTelemetryProvider.java),
@@ -56,12 +56,13 @@ Sources: [core validation and discovery](../src/main/java/com/microsoft/sqlserve
 | `otelEndpoint` | Unset: automatic export disabled | Absolute HTTP or HTTPS collector URI with a host; no URI user-info/credentials, query, or fragment. Port `0` and ports above `65535` are rejected. |
 | `otelAccessTokenCallback` | Unset: no Authorization header | Optional fully qualified class name implementing `SQLServerAccessTokenCallback`, with a public no-argument constructor. This is a class-name string, not an instance or token. It applies only to telemetry. |
 | `otelLogLevel` | Numeric `0` | Integer `0`, `1`, or `2`; see below. The descriptive name INFO means **numeric `0`**, not the literal string `INFO`. Named logging levels are not accepted. This does not change JUL logging. |
-| `otelConnectionSpanDurationThreshold` | Absent: no duration filter | Finite nonnegative decimal **seconds**, supplied as a string, applied to the connection root. Fractional and scientific-notation values are supported. |
-| `otelStatementSpanDurationThreshold` | Absent: no duration filter | Same format, applied to the statement invocation root. |
-| `otelSpanAttributeFilters` | Absent: no attribute filtering | Brace/comma-separated root span predicates, for example `{mssql.statement.retry_count>=2,mssql.statement.outcome=failure}`. Predicates are AND-ed. |
+| `otelMetricExportIntervalSeconds` | `60` | Positive integer **seconds**, from `1` through `2147483647`. Whitespace is trimmed; fractional/scientific-notation values are not accepted. Different intervals use separate pipelines. |
+| `otelSpanAttributeFilters` | Absent: no selection filter | Comma-separated predicates with optional outer braces. Unscoped predicates AND on root END; exact span-name-scoped groups AND on the same candidate END and OR within the root operation kind. See selection rules below. |
 | `otelTelemetryFailOnError` | `false` | Boolean. `false` isolates telemetry failures from SQL functionality. `true` surfaces configuration/provider setup failures and waits up to three seconds for worker-side SDK initialization. It does not synchronously test the collector or acquire a token. |
 
-Thresholds must not exceed `9223372036.854775807` seconds (signed-long maximum nanoseconds). Decimal precision is retained through comparison, including sub-nanosecond fractions; it is not truncated to whole seconds or rounded to a nanosecond first. Negative, NaN, infinity, and out-of-range values are rejected.
+Duration predicates use finite nonnegative decimal **seconds** and must not exceed `9223372036.854775807` (signed-long maximum nanoseconds). Fractional and scientific-notation values are supported. Decimal precision is retained through comparison, including sub-nanosecond fractions; it is not truncated to whole seconds or rounded to a nanosecond first. Negative, NaN, infinity, and out-of-range values are rejected.
+
+The unreleased POC's separate connection/statement duration-threshold options and DataSource methods have been removed, with no compatibility aliases. Migrate them to `mssql.driver.connection.open:duration>...` and `mssql.driver.statement.execute:duration>...` inside `otelSpanAttributeFilters`. Removed option names are no longer registered or forwarded to the provider; do not rely on unknown JDBC options being rejected.
 
 The concrete `SQLServerDataSource` provides the following getter/setter pairs:
 
@@ -70,12 +71,11 @@ The concrete `SQLServerDataSource` provides the following getter/setter pairs:
 | `setOtelEndpoint(String)` | `getOtelEndpoint()` |
 | `setOtelAccessTokenCallback(String)` | `getOtelAccessTokenCallback()` |
 | `setOtelLogLevel(int)` | `getOtelLogLevel()` |
-| `setOtelConnectionSpanDurationThreshold(String)` | `getOtelConnectionSpanDurationThreshold()` |
-| `setOtelStatementSpanDurationThreshold(String)` | `getOtelStatementSpanDurationThreshold()` |
+| `setOtelMetricExportIntervalSeconds(int)` | `getOtelMetricExportIntervalSeconds()` |
 | `setOtelSpanAttributeFilters(String)` | `getOtelSpanAttributeFilters()` |
 | `setOtelTelemetryFailOnError(boolean)` | `getOtelTelemetryFailOnError()` |
 
-String getters return `null` when unset; the level getter returns `0`. Setters store values; validation occurs when connecting. Passing `null` to a string setter leaves its current value unchanged; it does not clear an existing setting.
+String getters return `null` when unset; the level getter returns `0`, and the metric interval getter returns `60`. Setters store values; validation occurs when connecting, including when an explicit telemetry option is supplied without an endpoint. Passing `null` to a string setter leaves its current value unchanged; it does not clear an existing setting.
 
 Only the automatic-route options listed above reach the SPI; SQL credentials do not. Do not substitute `otelAccessTokenCallbackClass` or assume that programmatic/demo properties such as `otelHeaders`, `otelBearerToken`, `otelTokenScope`, `otelTokenAuthority`, `otelJdbcMetricsEnabled`, or insecure-endpoint flags configure this route.
 
@@ -97,7 +97,7 @@ The adapter normalizes a base URI to `<base>/v1/traces` and `<base>/v1/metrics`.
 
 Sources: [user endpoint translation and path/security rules](../mssql-jdbc-otel/src/main/java/com/microsoft/sqlserver/jdbc/otel/OtlpConfiguration.java), [legacy configuration tests](../mssql-jdbc-otel/src/test/java/com/microsoft/sqlserver/jdbc/otel/OtlpConfigurationTest.java).
 
-## Levels, root selection, and thresholds
+## Levels and span-name-scoped selection
 
 | `otelLogLevel` | Aggregate metrics | Span trees eligible for export |
 | --- | --- | --- |
@@ -105,13 +105,23 @@ Sources: [user endpoint translation and path/security rules](../mssql-jdbc-otel/
 | `1` | Yes | Connection or statement trees whose **root has a captured failure**. |
 | `2` | Yes | Successful and failed connection/statement trees. |
 
-Eligibility still requires a complete admitted tree and a root duration **strictly greater than** its configured threshold. Thresholds also suppress failed roots. Absence disables duration filtering, including for a zero-duration root; explicit `0` excludes a zero-duration root. A root lasting `11` ns passes `0.0000000105` seconds but fails `0.000000011` seconds.
+Eligibility requires a complete admitted tree, the configured level, and these filter rules:
 
-These are whole-tree decisions, not per-activity slow-span filters. Once a root qualifies, its captured descendants are retained regardless of their individual durations. A failed child or failed retry attempt does not by itself qualify a successful root at level `1`; failure-looking outcome metadata is not a substitute for the captured root failure flag. No partial tree is intentionally exported to satisfy a filter.
+1. **Unscoped predicates** (for example `mssql.statement.outcome=failure`) are AND-ed on the root END. They remain mandatory even when a scoped child group matches.
+2. A **scope** is an exact, case-sensitive emitted span name, followed by `:`. No wildcards, shortened names, or invented phases are accepted. Supported names are listed in the span table below, plus each kind's bounded `unknown` fallback.
+3. Predicates with the same scope are AND-ed on **one candidate END span**. Two different attempt spans cannot each satisfy half a conjunction. START metadata does not qualify.
+4. Distinct scoped groups belonging to the root's operation kind are **OR-ed**. Connection groups are ignored for statement trees and vice versa. If no group of a root's kind is configured, scoped selection does not restrict that kind. If such groups exist but none matches (including when a requested child is absent), the tree is filtered out.
+5. A matching root or child retains the **entire complete valid tree**, including nonmatching siblings and ancestors. Filters never cause partial-tree export and do not override levels, parent sampling, or admission bounds.
 
-Span selection also honors the captured parent's sampled flag. The private tracer provider uses `Sampler.parentBased(Sampler.alwaysOn())`; a valid unsampled application parent suppresses the entire connection or statement tree, even if its level/threshold qualifies. With no valid parent, eligible roots are sampled. This honors parent context, not arbitrary application SDK sampler configuration. Only the parent's `SpanContext` is captured at root start; the application context, baggage, and thread-local state are not retained or installed by the export worker.
+For example, `{mssql.driver.connection.open:duration>0.25,mssql.driver.statement.execute:duration>1}` independently selects connection roots above 0.25 seconds and statement roots above one second; it does not AND connection and statement requirements together. Adding `mssql.driver.connection.dns:duration>0.05` makes a slow DNS child an alternative to the connection-root group, retaining that whole connection tree.
 
-Metrics are **unsampled and independent of span level and duration thresholds**. This does not make them lossless: bounded ingestion, unavailable transports, failed exports, and shutdown can still lose observations or delivery.
+The keys `duration` and `mssql.span.duration` are aliases for candidate END duration, not exported attributes. Duration and approved numeric attributes support `=`, `!=`, `>`, `>=`, `<`, and `<=`; approved string/boolean attributes support only `=` and `!=`. Strings compare case-sensitively; boolean configuration values accept either case and normalize to lowercase. Missing or incorrectly typed attributes never match, even with `!=`. Only safe keys in the [shared selector registry](../src/main/java/com/microsoft/sqlserver/jdbc/UserOtelSpanAttributeFilters.java) are accepted: SQL text, endpoints, tokens, and arbitrary attributes cannot be used. Values are unquoted; commas, braces, colons, and operator characters cannot occur inside values. Duplicate scope/key/operator entries are rejected (including duration aliases); different operators on the same key can express bounds.
+
+Absence disables filtering, including for zero-duration roots. Explicit `duration>0` excludes a zero-duration candidate; `duration>=0` includes it. A candidate lasting `11` ns passes `duration>0.0000000105` but fails `duration>0.000000011`. Failed roots are subject to the same selection. A failed child or failed retry attempt does not by itself qualify a successful root at level `1`; failure-looking outcome metadata is not a substitute for the captured root failure flag.
+
+Span selection also honors the captured parent's sampled flag. The private tracer provider uses `Sampler.parentBased(Sampler.alwaysOn())`; a valid unsampled application parent suppresses the entire connection or statement tree, even if its level/filters qualify. With no valid parent, eligible roots are sampled. This honors parent context, not arbitrary application SDK sampler configuration. Only the parent's `SpanContext` is captured at root start; the application context, baggage, and thread-local state are not retained or installed by the export worker.
+
+Metrics are **unsampled and independent of span level and all span filters**. This does not make them lossless: bounded ingestion, unavailable transports, failed exports, and shutdown can still lose observations or delivery.
 
 Sources: [route filtering and tree admission](../mssql-jdbc-otel/src/main/java/com/microsoft/sqlserver/jdbc/otel/UserEndpointTelemetryProvider.java), [level, decimal-boundary, root-failure, and unsampled-parent tests](../mssql-jdbc-otel/src/test/java/com/microsoft/sqlserver/jdbc/otel/UserEndpointTelemetryTest.java).
 
@@ -143,7 +153,7 @@ Outcome resolution uses root/attempt outcome metadata first, then timeout/cancel
 
 The 17 explicit histogram boundaries, in **seconds**, are `0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30`. These are SDK boundary advice, with no adapter-side bucket aggregation.
 
-The explicit resource is `service.name=mssql-jdbc`; meter and tracer scope is `com.microsoft.sqlserver.jdbc`, versioned from the core package implementation version (fallback: driver major/minor). Metrics are aggregated by the private SDK and exported every **60 seconds**, or on explicit flush. No SQL, endpoint, identifier, exception, credential, or error category is a metric dimension.
+The explicit resource is `service.name=mssql-jdbc`; meter and tracer scope is `com.microsoft.sqlserver.jdbc`, versioned from the core package implementation version (fallback: driver major/minor). Metrics are aggregated by the private SDK and exported at `otelMetricExportIntervalSeconds` (**60 seconds by default**), or on explicit flush. This configures the periodic metric reader, not trace export timing or a delivery guarantee. No SQL, endpoint, identifier, exception, credential, or error category is a metric dimension.
 
 Select `mssql.performance.activity=connection.open` or `statement.execute` for root counts. Never sum nested durations; compute each activity's mean from its own histogram sum/count and percentiles from its own buckets. Classic Prometheus buckets/sums do not retain an exact maximum, so the live dashboard leaves max unavailable. Region is shown only when emitted; it is not inferred.
 
@@ -209,10 +219,10 @@ Metrics only (numeric `0` is also the default):
 jdbc:sqlserver://db.example:1433;encrypt=true;otelEndpoint=https://collector.example/ingest;otelLogLevel=0;
 ```
 
-Aggregate metrics plus failed-root trees, with optional application callback and independent root thresholds:
+Aggregate metrics every five seconds plus failed-root trees, with optional application callback and independent root-duration selectors:
 
 ```text
-jdbc:sqlserver://db.example:1433;encrypt=true;otelEndpoint=https://collector.example/ingest;otelAccessTokenCallback=example.TelemetryTokenCallback;otelLogLevel=1;otelConnectionSpanDurationThreshold=0.25;otelStatementSpanDurationThreshold=0.0105;
+jdbc:sqlserver://db.example:1433;encrypt=true;otelEndpoint=https://collector.example/ingest;otelAccessTokenCallback=example.TelemetryTokenCallback;otelLogLevel=1;otelMetricExportIntervalSeconds=5;otelSpanAttributeFilters={mssql.driver.connection.open:duration>0.25,mssql.driver.statement.execute:duration>0.0105};
 ```
 
 ### DataSource
@@ -225,8 +235,9 @@ ds.setEncrypt("true");
 ds.setOtelEndpoint("https://collector.example/ingest");
 ds.setOtelAccessTokenCallback("example.TelemetryTokenCallback"); // Optional.
 ds.setOtelLogLevel(2);
-ds.setOtelConnectionSpanDurationThreshold("0.25");
-ds.setOtelStatementSpanDurationThreshold("0.0105");
+ds.setOtelMetricExportIntervalSeconds(5);
+ds.setOtelSpanAttributeFilters(
+    "{mssql.driver.connection.open:duration>0.25,mssql.driver.statement.execute:duration>0.0105}");
 // Configure database authentication through the application's secure configuration.
 ```
 
@@ -261,7 +272,7 @@ Current implementation bounds are fixed, not connection options:
 | Resource | Bound/behavior |
 | --- | --- |
 | Shared ingestion queue | `8192` queued tasks; admission also drops immediately on lock contention. |
-| Shared transport registry | `32` endpoint/callback/class-loader keys; a new key is declined at capacity without evicting an active transport. |
+| Shared transport registry | `32` endpoint/callback/class-loader/metric-interval keys; a new key is declined at capacity without evicting an active transport. |
 | Pending span trees | `256` across the registry. |
 | One pending tree | Up to `512` START entries and `512` END entries (at most `512` spans); malformed/incomplete/oversized trees are dropped whole. |
 | Pending-tree expiry | Older than `1` minute at cleanup. |
@@ -271,7 +282,7 @@ Current implementation bounds are fixed, not connection options:
 
 Cleanup is opportunistic (idle ingestion polling and new-pipeline admission), not a precise scheduled eviction deadline. Ingestion loss invalidates pending/older queued span trees, including trees belonging to other routes in the shared registry, to avoid replaying incomplete traces. END events that do reach ingestion can still update metrics even when their trees are rejected; events dropped before ingestion cannot contribute metrics. Backpressure, collector/authentication errors, and process exit can lose telemetry.
 
-Transports/private SDKs/credential state are shared only for the same endpoint string, callback class name, and captured class-loader identity. Different endpoints, callbacks (including no callback), or loaders get separate configurations. Different per-connection levels and thresholds can share a transport without sharing their filters or tree identities. Conversely, routes with the same key intentionally share aggregate metric series and callback state; this is not per-connection credential-instance isolation. Equivalent-looking endpoint spellings are not guaranteed to collapse to one registry key.
+Transports/private SDKs/credential state are shared only for the same endpoint string, callback class name, captured class-loader identity, and metric export interval. Different endpoints, callbacks (including no callback), loaders, or intervals get separate configurations. Omitted and explicit `60` intervals share a key. Different per-connection levels and filters can share a transport without sharing their selection or tree identities. Conversely, routes with the same key intentionally share aggregate metric series and callback state; this is not per-connection credential-instance isolation. Different interval pipelines have separate SDK aggregation even when their metric resource/labels look identical downstream; they are not separate labeled per-connection series. Equivalent-looking endpoint spellings are not guaranteed to collapse to one registry key.
 
 Source: [registry, pipeline, and whole-tree exporter implementation](../mssql-jdbc-otel/src/main/java/com/microsoft/sqlserver/jdbc/otel/UserEndpointTelemetryProvider.java).
 
@@ -298,7 +309,7 @@ Reviewed evidence:
 | Source/test | What it establishes |
 | --- | --- |
 | [UserOtelPropertiesTest](../src/test/java/com/microsoft/sqlserver/jdbc/UserOtelPropertiesTest.java) | Exact driver option names, sanitized early validation, DataSource defaults/string round trips. |
-| [UserEndpointTelemetryTest](../mssql-jdbc-otel/src/test/java/com/microsoft/sqlserver/jdbc/otel/UserEndpointTelemetryTest.java) | SPI loading, a real core configuration failure alongside an application callback, wire-level OTLP metrics/spans, synthetic connection/statement trees, levels/thresholds, unsampled parents, per-message auth, failure backoff/no reuse, endpoint/callback-loader isolation, bounded queues and whole-tree loss. Most tree cases are fixtures, not a live SQL Server workload. |
+| [UserEndpointTelemetryTest](../mssql-jdbc-otel/src/test/java/com/microsoft/sqlserver/jdbc/otel/UserEndpointTelemetryTest.java) | SPI loading, a real core configuration failure alongside an application callback, wire-level OTLP metrics/spans, synthetic connection/statement trees, levels/scoped filters, independent kinds, same-candidate conjunctions, full-tree retention, configured periodic metrics, interval pipeline isolation, unsampled parents, per-message auth, failure backoff/no reuse, bounded queues and whole-tree loss. Most tree cases are fixtures, not a live SQL Server workload. |
 | [OtlpConfigurationTest](../mssql-jdbc-otel/src/test/java/com/microsoft/sqlserver/jdbc/otel/OtlpConfigurationTest.java) | Legacy endpoint security, safe headers, lazy cached-token refresh, and fail-closed behavior; do not confuse those legacy options/cache rules with automatic routing. |
 | [PerformanceLogLifecycleTest](../src/test/java/com/microsoft/sqlserver/jdbc/PerformanceLogLifecycleTest.java) | Lifecycle identity, exception-free snapshots, route failure isolation, callback registration-change behavior, and preservation of legacy callback selection/units. |
 | [PerformanceActivityMetricsTest](../mssql-jdbc-otel/src/test/java/com/microsoft/sqlserver/jdbc/otel/PerformanceActivityMetricsTest.java) and [PerformanceLogEndMetadataTest](../src/test/java/com/microsoft/sqlserver/jdbc/PerformanceLogEndMetadataTest.java) | Focused metric projection and core END-enrichment checks; inspect current tests/results rather than treating this documentation as a test-pass report. |

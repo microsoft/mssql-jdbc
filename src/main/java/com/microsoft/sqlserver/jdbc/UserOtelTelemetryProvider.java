@@ -17,20 +17,21 @@ public interface UserOtelTelemetryProvider {
      * Creates a lightweight callback before the connection-open scope starts, on the application thread with its original
      * context class loader. Capture that loader for later resolution of the optional {@link SQLServerAccessTokenCallback}
      * class. Constructors, static initialization and this method must not initialize an SDK, acquire tokens, perform
-        * network I/O or wait for export in default fail-open mode; that work must be asynchronous. When
-        * {@code otelTelemetryFailOnError=true}, the provider may wait for bounded worker-side SDK setup and throw a
-        * sanitized setup exception. This does not verify collector reachability or token acquisition. Callback methods
-        * must be nonblocking in either mode.
+     * network I/O or wait for export in default fail-open mode; that work must be asynchronous. When
+     * {@code otelTelemetryFailOnError=true}, the provider may wait for bounded worker-side SDK setup and throw a
+     * sanitized setup exception. This does not verify collector reachability or token acquisition. Callback methods
+     * must be nonblocking in either mode.
      *
      * The options contain only validated {@code otelEndpoint}, {@code otelLogLevel} (default {@code "0"}), and, when
-        * supplied, {@code otelAccessTokenCallback}, {@code otelConnectionSpanDurationThreshold},
-        * {@code otelStatementSpanDurationThreshold}, {@code otelSpanAttributeFilters} and
-        * {@code otelTelemetryFailOnError} (default {@code "false"}). Thresholds are normalized finite nonnegative decimal
-        * seconds within
-     * the signed-long nanosecond range. Absence disables duration filtering, including for zero-duration roots; when
-     * present a tree is exported only if its root duration is strictly greater than the threshold. Metrics are never
-     * duration-filtered. Level 0 exports metrics only, level 1 also exports failed-root trees, and level 2 exports all
-     * trees. Filtering and bounded tree buffering belong to the provider, not the SQL execution thread.
+     * supplied, {@code otelAccessTokenCallback} and {@code otelSpanAttributeFilters}, plus
+     * {@code otelMetricExportIntervalSeconds} (positive integer, default {@code "60"}) and
+     * {@code otelTelemetryFailOnError} (default {@code "false"}). Providers use {@link UserOtelSpanAttributeFilters}
+     * for exact span naming, parsing and selection: unscoped predicates AND on root END; scoped predicates AND on
+     * the same candidate END, OR across groups of the root kind, ignoring other kinds. Missing candidates do not
+     * match. Duration is exact decimal seconds within the signed-long nanosecond range. A matching group preserves
+     * the complete valid tree. Metrics are never filtered. Different export intervals must use independent pipelines.
+     * Level 0 exports metrics only, level 1 also exports failed-root trees, and level 2 exports all trees. Filtering
+     * and bounded tree buffering belong to the provider, not the SQL execution thread.
      *
      * Only lifecycle {@link PerformanceLogEvent} boundaries are delivered to this callback; legacy publish overloads
      * must be no-ops to prevent duplicate metrics. Never export these options, endpoint, tokens, raw SQL or raw exceptions

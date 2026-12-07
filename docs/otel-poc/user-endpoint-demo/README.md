@@ -83,7 +83,7 @@ pwsh -NoProfile -File ./docs/otel-poc/user-endpoint-demo/run.ps1 -Action Start -
    for both statement types, SQL error `102` origin events, connection error origins,
    and a measured successful statement root longer than one second.
 
-The deterministic workload uses `otelLogLevel=2`, no thresholds, no authentication
+The deterministic workload uses `otelLogLevel=2`, no span filters, no authentication
 callback, and a loopback OTLP endpoint. It flushes and allows multiple scrapes;
 flush completion alone is not delivery acknowledgement.
 
@@ -141,8 +141,9 @@ development proxies remain loopback-only.
 - Duration is recorded in seconds with 17 explicit boundary advice values from
   `0.0001` through `30` seconds. Meter/tracer scope is `com.microsoft.sqlserver.jdbc`
   with core package implementation version (fallback: driver major/minor).
-  The private resource is `service.name=mssql-jdbc`, with a 60-second metric reader.
-- Trace levels/strict root-duration thresholds still apply. The private
+  The private resource is `service.name=mssql-jdbc`, with a metric reader configured
+  by `otelMetricExportIntervalSeconds` (default `60`, unchanged by this harness).
+- Trace levels and span-name-scoped filters apply independently of metrics. The private
   `parentBased(alwaysOn())` sampler also suppresses a whole tree under a valid
   unsampled parent; eligible metric observations remain. No valid parent means
   eligible roots are sampled, not that an application's custom sampler is called.
@@ -152,10 +153,10 @@ development proxies remain loopback-only.
   most 128 entries; error-origin events remain on their originating spans. Only
   diagnostics actually captured by the executed path are expected.
 
-## Exploratory levels and thresholds
+## Exploratory levels, scoped filters, and metric intervals
 
 These are **additional checks**, not claims made by a successful baseline run.
-The runner and checked-in harness deliberately fix level `2` with absent thresholds;
+The runner and checked-in harness deliberately fix level `2` with absent filters;
 they do not read `DEMO_LEVEL`, `DEMO_CONNECTION_THRESHOLD`, or
 `DEMO_STATEMENT_THRESHOLD`, and have no `validate` mode. Do not set those obsolete
 variables and assume an experiment ran. For deterministic level, strict-boundary,
@@ -168,19 +169,35 @@ the runner. Never replace automatic provider selection with a manual callback.
 
 | Options under test | Expected new trace trees; metrics remain eligible in every row |
 | --- | --- |
-| `otelLogLevel=0`, absent thresholds | None, including forced failures. |
-| `otelLogLevel=1`, absent thresholds | Failed roots only; a successful root with a failed retried child does not qualify. |
-| `otelLogLevel=2`, absent thresholds | Successful and failed roots on supported paths. |
-| Level `2`, connection threshold `9223372036.854775807`, statement threshold `1` | No practical connection trees; only statement roots measured above one second. Fast successes and failures are filtered alike. |
-| Level `2`, both thresholds `9223372036.854775807` | No practical trees for this short workload, even its failures. |
+| `otelLogLevel=0`, absent filters | None, including forced failures. |
+| `otelLogLevel=1`, absent filters | Failed roots only; a successful root with a failed retried child does not qualify. |
+| `otelLogLevel=2`, absent filters | Successful and failed roots on supported paths. |
+| Level `2`, `otelSpanAttributeFilters={mssql.driver.connection.open:duration>9223372036.854775807,mssql.driver.statement.execute:duration>1}` | No practical connection trees; only statement roots measured above one second. Fast successes and failures are filtered alike. |
+| Level `2`, `otelSpanAttributeFilters={duration>9223372036.854775807}` | No practical trees for this short workload, even its failures. |
+| Level `2`, `otelSpanAttributeFilters={mssql.driver.statement.first_response:duration>1}` | Statement trees require a qualifying first-response child; connection trees remain unrestricted. A qualifying child retains the whole statement tree. |
+| `otelLogLevel=0`, `otelMetricExportIntervalSeconds=1` | No trees; the private metric reader exports periodically without requiring explicit flush. |
 
-Threshold property names are `otelConnectionSpanDurationThreshold` and
-`otelStatementSpanDurationThreshold`, in decimal **seconds**. Selection is strict
-`duration > threshold`, combined with the level. Absent differs from explicit zero:
-zero excludes a zero-duration root. Negative, nonfinite and out-of-range values
-must be rejected with sanitized errors before creating the telemetry route; no
-telemetry is expected for an invalid telemetry option. Use synthetic provider
-tests for exact equality rather than comparing wall-clock SQL sleep durations.
+The separate duration-threshold properties and DataSource methods from the
+unreleased POC have been removed. Use `otelSpanAttributeFilters` with exact emitted
+span names and decimal-second `duration` (alias `mssql.span.duration`) predicates.
+Unscoped predicates AND on root END. Same-name predicates AND on one candidate
+END; different name groups OR within the root kind, ignoring the other kind.
+Missing requested children do not match; matching never exports a partial tree.
+Filters do not override levels or sampling and never filter metrics.
+Absence differs from explicit `duration>0`, which excludes zero-duration candidates.
+Negative, nonfinite and out-of-range durations must be rejected with sanitized
+errors; invalid telemetry disables the route by default or fails setup under
+`otelTelemetryFailOnError=true`. Use synthetic provider tests for exact equality
+rather than comparing wall-clock SQL sleep durations.
+
+`otelMetricExportIntervalSeconds` accepts positive integers from `1` through
+`2147483647`, default `60`; fractional/scientific-notation values are invalid.
+Different intervals require separate SDK/transport pipelines even at the same
+endpoint. Levels and filters remain per-route and can share a same-interval
+pipeline. Changing the reader interval does not change trace export timing,
+Prometheus scrape intervals, or delivery guarantees. The baseline harness does
+not read a metric-interval environment override; adapt `telemetry()` only in a
+separately approved variant.
 
 Record a bounded time window/trace IDs for each experiment so old traces cannot
 masquerade as new evidence. If a reset is needed, use the runner's owned
@@ -213,7 +230,7 @@ not promise connection and statement roots share a trace.
   telemetry. Collector accepted/refused/export-failed counters describe only that
   hop, not driver-side drops. Do not infer losslessness from absent refused series.
 - Report infrastructure, packaged SPI/classpath, configuration/DNS failures,
-  SQL success, statement/prepared success/failure, metrics, levels/thresholds and
+  SQL success, statement/prepared success/failure, metrics, levels/filters/intervals and
   privacy separately. Include unrun checks and safe timestamps/trace IDs; fixture
   checks are not live ingestion evidence.
 
