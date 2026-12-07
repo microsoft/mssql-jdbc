@@ -541,6 +541,55 @@ public class TDSTokenHandlerTest {
             assertNull(error.getCause());
         }
 
+        @Test
+        void testValidSqlVariantBinaryValueIsRead() throws SQLServerException {
+            byte[] value = {1, 2, 3};
+            assertArrayEquals(value, (byte[]) readSqlVariant(binaryVariant(value.length, value)));
+        }
+
+        @ParameterizedTest
+        @ValueSource(ints = {8001, Integer.MAX_VALUE - 4})
+        void testOversizedSqlVariantBinaryValueIsRejected(int dataLength) {
+            byte[] value = dataLength <= 8001 ? new byte[dataLength] : new byte[0];
+            assertInvalidTds(() -> readSqlVariant(binaryVariant(dataLength, value)));
+        }
+
+        @Test
+        void testNegativeSqlVariantBinaryValueLengthIsRejected() {
+            assertInvalidTds(() -> readSqlVariant(binaryVariant(-3, new byte[0])));
+        }
+
+        @Test
+        void testOversizedSqlVariantCharacterValueIsRejected() {
+            int dataLength = 8001;
+            int variantLength = 2 + 7 + dataLength;
+            ByteBuffer wire = ByteBuffer.allocate(11 + 4 + variantLength).order(ByteOrder.LITTLE_ENDIAN);
+            putSqlVariantTypeInfo(wire, variantLength);
+            wire.putInt(variantLength).put(TDSType.BIGVARCHAR.byteValue()).put((byte) 7)
+                    .put(new byte[] {0x09, 0x04, (byte) 0xD0, 0x00, 0x34}).putShort((short) 8000)
+                    .put(new byte[dataLength]);
+            assertInvalidTds(() -> readSqlVariant(wire.array()));
+        }
+
+        private byte[] binaryVariant(int dataLength, byte[] value) {
+            int variantLength = 2 + 2 + dataLength;
+            ByteBuffer wire = ByteBuffer.allocate(11 + 8 + value.length).order(ByteOrder.LITTLE_ENDIAN);
+            putSqlVariantTypeInfo(wire, Math.max(variantLength, 0));
+            wire.putInt(variantLength).put(TDSType.BIGVARBINARY.byteValue()).put((byte) 2)
+                    .putShort((short) Math.min(Math.max(dataLength, 0), 8000)).put(value);
+            return wire.array();
+        }
+
+        private void putSqlVariantTypeInfo(ByteBuffer wire, int maxLength) {
+            wire.putInt(0).putShort((short) 0).put(TDSType.SQL_VARIANT.byteValue()).putInt(maxLength);
+        }
+
+        private Object readSqlVariant(byte[] wire) throws SQLServerException {
+            TDSReader reader = reader(wire);
+            TypeInfo typeInfo = TypeInfo.getInstance(reader, true);
+            return new DTV().getValue(JDBCType.SQL_VARIANT, 0, null, null, typeInfo, null, reader, null);
+        }
+
         private void enableSessionRecovery() {
             IdleConnectionResiliency recovery = connection.getSessionRecovery();
             recovery.setSessionStateTable(new SessionStateTable());
