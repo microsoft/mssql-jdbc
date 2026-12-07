@@ -26,6 +26,7 @@ public class TDSTokenHandlerTest {
 
     private static final String INVALID_TDS = "simulated invalid TDS";
     private static final String FEATURE_ACK_INVALID_TDS = SQLServerException.getErrString("R_invalidTDS");
+    private static final int MAX_TOKEN_DATA_LENGTH = 1024 * 1024;
     private SQLServerConnection con;
     private TDSCommand command;
 
@@ -260,7 +261,7 @@ public class TDSTokenHandlerTest {
     }
 
     /**
-     * FEATUREEXTACK length validation and parsing tests.
+     * FEATUREEXTACK, SESSIONSTATE, and FEDAUTHINFO length validation and parsing tests.
      */
     @Nested
     class FeatureExtAckTests {
@@ -460,6 +461,101 @@ public class TDSTokenHandlerTest {
         void testTerminatorWithoutFeatures() throws SQLServerException {
             connection.processFeatureExtAck(
                     reader(new byte[] {(byte) TDS.TDS_FEATURE_EXTENSION_ACK, TDS.FEATURE_EXT_TERMINATOR}));
+        }
+
+        @Test
+        void testOversizedSessionStateTokenIsRejectedBeforeReadingState() throws SQLServerException {
+            enableSessionRecovery();
+            TDSReader reader = invalidTdsReader();
+            when(reader.readUnsignedByte()).thenReturn(TDS.TDS_SESSION_STATE);
+            when(reader.readUnsignedInt()).thenReturn((long) MAX_TOKEN_DATA_LENGTH + 1);
+
+            assertInvalidTds(() -> connection.processSessionState(reader));
+            verify(reader, never()).readInt();
+            verify(reader, never()).readBytes(any(byte[].class), anyInt(), anyInt());
+            assertTrue(connection.getSessionRecovery().getSessionStateTable().isMasterRecoveryDisabled());
+        }
+
+        @ParameterizedTest
+        @ValueSource(longs = {1L, Integer.MAX_VALUE, 0xFFFFFFFFL})
+        void testSessionStateValueLengthIsRejectedBeforeAllocation(long declaredLength) throws SQLServerException {
+            enableSessionRecovery();
+            TDSReader reader = invalidTdsReader();
+            when(reader.readUnsignedByte()).thenReturn(TDS.TDS_SESSION_STATE, 1, 42, 0xFF);
+            when(reader.readUnsignedInt()).thenReturn(11L, declaredLength);
+
+            assertInvalidTds(() -> connection.processSessionState(reader));
+            verify(reader, never()).readBytes(any(byte[].class), anyInt(), anyInt());
+            verify(reader, never()).readSkipBytes(anyInt());
+            SessionStateTable table = connection.getSessionRecovery().getSessionStateTable();
+            assertNull(table.getSessionStateDelta()[42]);
+            assertTrue(table.isMasterRecoveryDisabled());
+        }
+
+        @ParameterizedTest
+        @ValueSource(ints = {3, 300})
+        void testValidSessionStateIsParsed(int length) throws SQLServerException {
+            enableSessionRecovery();
+            byte[] state = new byte[length];
+            for (int i = 0; i < state.length; i++) {
+                state[i] = (byte) i;
+            }
+            int lengthFieldSize = length < 0xFF ? 1 : 5;
+            int dataLength = 4 + 1 + 1 + lengthFieldSize + length;
+            ByteBuffer wire = ByteBuffer.allocate(5 + dataLength).order(ByteOrder.LITTLE_ENDIAN);
+            wire.put((byte) TDS.TDS_SESSION_STATE).putInt(dataLength).putInt(0).put((byte) 1).put((byte) 42);
+            if (length < 0xFF) {
+                wire.put((byte) length);
+            } else {
+                wire.put((byte) 0xFF).putInt(length);
+            }
+            wire.put(state);
+
+            connection.processSessionState(reader(wire.array()));
+
+            assertArrayEquals(state, connection.getSessionRecovery().getSessionStateTable().getSessionStateDelta()[42]
+                    .getData());
+        }
+
+        @Test
+        void testOversizedFedAuthInfoTokenIsRejectedBeforeReadingBody() throws SQLServerException {
+            TDSReader reader = invalidTdsReader();
+            when(reader.readUnsignedByte()).thenReturn(TDS.TDS_FEDAUTHINFO);
+            when(reader.readInt()).thenReturn(MAX_TOKEN_DATA_LENGTH + 1);
+
+            assertInvalidTds(() -> connection.processFedAuthInfo(reader, null));
+            verify(reader, times(1)).readInt();
+            verify(reader, never()).readBytes(any(byte[].class), anyInt(), anyInt());
+        }
+
+        @ParameterizedTest
+        @ValueSource(ints = {-1, 3, Integer.MAX_VALUE})
+        void testFedAuthInfoOptionLengthIsRejectedBeforeAllocation(int optionLength) {
+            ByteBuffer wire = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN);
+            wire.put((byte) TDS.TDS_FEDAUTHINFO).putInt(15).putInt(1).put(TDS.FEDAUTH_INFO_ID_SPN)
+                    .putInt(optionLength).putInt(13).put(new byte[2]);
+
+            SQLServerException error = assertThrows(SQLServerException.class,
+                    () -> connection.processFedAuthInfo(reader(wire.array()), null));
+            assertEquals(SQLServerException.getErrString("R_FedAuthInfoFailedToReadData"), error.getMessage());
+            assertNull(error.getCause());
+        }
+
+        private void enableSessionRecovery() {
+            IdleConnectionResiliency recovery = connection.getSessionRecovery();
+            recovery.setSessionStateTable(new SessionStateTable());
+            recovery.setConnectionRecoveryNegotiated(true);
+        }
+
+        private TDSReader invalidTdsReader() throws SQLServerException {
+            TDSReader reader = mock(TDSReader.class);
+            doThrow(new SQLServerException(FEATURE_ACK_INVALID_TDS, null)).when(reader).throwInvalidTDS();
+            return reader;
+        }
+
+        private void assertInvalidTds(org.junit.jupiter.api.function.Executable executable) {
+            SQLServerException error = assertThrows(SQLServerException.class, executable);
+            assertEquals(FEATURE_ACK_INVALID_TDS, error.getMessage());
         }
 
         private void assertRejectedBeforeReadingBody(byte featureId, int declaredLength) throws SQLServerException {

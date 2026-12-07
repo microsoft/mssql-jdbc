@@ -97,7 +97,8 @@ import mssql.googlecode.concurrentlinkedhashmap.EvictionListener;
  */
 public class SQLServerConnection implements ISQLServerConnection, java.io.Serializable {
 
-    private static final int MAX_FEATURE_EXT_ACK_DATA_LENGTH = 1024 * 1024;
+    // Upper bound for server-declared token data that is buffered before parsing.
+    private static final int MAX_TOKEN_DATA_LENGTH = 1024 * 1024;
 
     /**
      * Always refresh SerialVersionUID when prompted
@@ -6794,6 +6795,10 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
                     SQLServerException.getErrString("R_FedAuthInfoLengthTooShortForCountOfInfoIds"), null);
         }
 
+        if (tokenLen > MAX_TOKEN_DATA_LENGTH) {
+            tdsReader.throwInvalidTDS();
+        }
+
         // read how many FedAuthInfo options there are
         int optionsCount = tdsReader.readInt();
 
@@ -6863,6 +6868,14 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
                     throw new SQLServerException(form.format(new Object[] {dataOffset}), null);
                 }
 
+                if (dataLen < 0 || dataLen > tokenLen - dataOffset) {
+                    if (connectionlogger.isLoggable(Level.SEVERE)) {
+                        connectionlogger.severe(toString() + "FedAuthInfoDataLen exceeds the token data.");
+                    }
+                    throw new SQLServerException(SQLServerException.getErrString("R_FedAuthInfoFailedToReadData"),
+                            null);
+                }
+
                 // try to read data and throw if the arguments are bad, meaning the server sent us a bad token
                 String data = null;
                 try {
@@ -6924,10 +6937,9 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
         if (sessionRecovery.isConnectionRecoveryNegotiated()) {
             tdsReader.readUnsignedByte(); // token type
             long dataLength = tdsReader.readUnsignedInt();
-            if (dataLength < 7) {
+            if (dataLength < 7 || dataLength > MAX_TOKEN_DATA_LENGTH) {
                 if (connectionlogger.isLoggable(Level.SEVERE))
-                    connectionlogger.severe(toString()
-                            + "SESSIONSTATETOKEN token stream is not long enough to contain the data it claims to.");
+                    connectionlogger.severe(toString() + " SESSIONSTATE token stream length is invalid.");
                 sessionRecovery.getSessionStateTable().setMasterRecoveryDisabled(true);
                 tdsReader.throwInvalidTDS();
             }
@@ -6948,12 +6960,20 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
 
             while (dataBytesRead < dataLength) {
                 short sessionStateId = (short) tdsReader.readUnsignedByte();
-                int sessionStateLength = (int) tdsReader.readUnsignedByte();
+                long declaredStateLength = tdsReader.readUnsignedByte();
                 dataBytesRead += 2;
-                if (sessionStateLength >= 0xFF) {
-                    sessionStateLength = (int) tdsReader.readUnsignedInt(); // xFF - xFFFF
+                if (declaredStateLength >= 0xFF) {
+                    declaredStateLength = tdsReader.readUnsignedInt(); // xFF - xFFFF
                     dataBytesRead += 4;
                 }
+
+                if (declaredStateLength > dataLength - dataBytesRead) {
+                    if (connectionlogger.isLoggable(Level.SEVERE))
+                        connectionlogger.severe(toString() + " Session state value length exceeds the token data.");
+                    sessionRecovery.getSessionStateTable().setMasterRecoveryDisabled(true);
+                    tdsReader.throwInvalidTDS();
+                }
+                int sessionStateLength = (int) declaredStateLength;
 
                 if (sessionRecovery.getSessionStateTable().getSessionStateDelta()[sessionStateId] == null) {
                     sessionRecovery.getSessionStateTable()
@@ -7355,7 +7375,7 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
     private int getMaxFeatureAckLength(byte featureId) {
         if (null != routingInfo && TDS.TDS_FEATURE_EXT_AZURESQLDNSCACHING != featureId
                 && TDS.TDS_FEATURE_EXT_ENHANCEDROUTING != featureId) {
-            return MAX_FEATURE_EXT_ACK_DATA_LENGTH;
+            return MAX_TOKEN_DATA_LENGTH;
         }
 
         switch (featureId) {
@@ -7371,9 +7391,13 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
             case TDS.TDS_FEATURE_EXT_AZURESQLDNSCACHING:
             case TDS.TDS_FEATURE_EXT_USERAGENT:
                 return 4;
-            default:
+            case TDS.TDS_FEATURE_EXT_SESSIONRECOVERY:
+            case TDS.TDS_FEATURE_EXT_AE:
                 // Session recovery state and the Always Encrypted enclave type are variable length.
-                return MAX_FEATURE_EXT_ACK_DATA_LENGTH;
+                return MAX_TOKEN_DATA_LENGTH;
+            default:
+                // Unknown acknowledgements are rejected by onFeatureExtAck after this bounded read.
+                return MAX_TOKEN_DATA_LENGTH;
         }
     }
 
