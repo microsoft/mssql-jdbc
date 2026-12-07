@@ -6960,10 +6960,24 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
             dataBytesRead += 1;
 
             while (dataBytesRead < dataLength) {
+                if (dataLength - dataBytesRead < 2) {
+                    if (connectionlogger.isLoggable(Level.SEVERE)) {
+                        connectionlogger.severe(toString() + " Session state header exceeds the token data.");
+                    }
+                    sessionRecovery.getSessionStateTable().setMasterRecoveryDisabled(true);
+                    tdsReader.throwInvalidTDS();
+                }
                 short sessionStateId = (short) tdsReader.readUnsignedByte();
                 long declaredStateLength = tdsReader.readUnsignedByte();
                 dataBytesRead += 2;
                 if (declaredStateLength >= 0xFF) {
+                    if (dataLength - dataBytesRead < 4) {
+                        if (connectionlogger.isLoggable(Level.SEVERE)) {
+                            connectionlogger.severe(toString() + " Session state length exceeds the token data.");
+                        }
+                        sessionRecovery.getSessionStateTable().setMasterRecoveryDisabled(true);
+                        tdsReader.throwInvalidTDS();
+                    }
                     declaredStateLength = tdsReader.readUnsignedInt(); // xFF - xFFFF
                     dataBytesRead += 4;
                 }

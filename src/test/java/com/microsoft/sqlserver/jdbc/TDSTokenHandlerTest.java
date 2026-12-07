@@ -492,6 +492,32 @@ public class TDSTokenHandlerTest {
             assertTrue(table.isMasterRecoveryDisabled());
         }
 
+        @Test
+        void testTruncatedSessionStateHeaderIsRejectedBeforeReadingLength() throws SQLServerException {
+            enableSessionRecovery();
+            TDSReader reader = invalidTdsReader();
+            // Status, one complete two-byte state, then one trailing StateId byte.
+            when(reader.readUnsignedByte()).thenReturn(TDS.TDS_SESSION_STATE, 1, 42, 2);
+            when(reader.readUnsignedInt()).thenReturn(10L);
+
+            assertInvalidTds(() -> connection.processSessionState(reader));
+            verify(reader, times(4)).readUnsignedByte();
+            assertTrue(connection.getSessionRecovery().getSessionStateTable().isMasterRecoveryDisabled());
+        }
+
+        @Test
+        void testTruncatedSessionStateExtendedLengthIsRejectedBeforeReading() throws SQLServerException {
+            enableSessionRecovery();
+            TDSReader reader = invalidTdsReader();
+            when(reader.readUnsignedByte()).thenReturn(TDS.TDS_SESSION_STATE, 1, 42, 0xFF);
+            when(reader.readUnsignedInt()).thenReturn(7L);
+
+            assertInvalidTds(() -> connection.processSessionState(reader));
+            verify(reader, times(1)).readUnsignedInt();
+            verify(reader, never()).readBytes(any(byte[].class), anyInt(), anyInt());
+            assertTrue(connection.getSessionRecovery().getSessionStateTable().isMasterRecoveryDisabled());
+        }
+
         @ParameterizedTest
         @ValueSource(ints = {3, 300})
         void testValidSessionStateIsParsed(int length) throws SQLServerException {
