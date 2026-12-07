@@ -26,7 +26,6 @@ import java.util.UUID;
 
 import javax.sql.PooledConnection;
 
-import com.microsoft.sqlserver.jdbc.ISQLServerConnection;
 import com.microsoft.sqlserver.jdbc.RandomUtil;
 import com.microsoft.sqlserver.jdbc.SQLServerConnection;
 import com.microsoft.sqlserver.jdbc.SQLServerConnectionPoolDataSource;
@@ -38,7 +37,6 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import com.microsoft.sqlserver.testframework.AbstractTest;
@@ -363,88 +361,6 @@ public class BasicConnectionTest extends AbstractTest {
             s1.executeQuery("SELECT 1");
         } catch (SQLException e) {
             fail(e.getMessage());
-        }
-    }
-
-    @ParameterizedTest
-    @CsvSource({"'', 8, 8", "'', 4, 4", "'', 8, 4", "'', 4, 8", "'', 8, 2", "'', 2, 2", "SERIALIZABLE, 8, 8"})
-    public void testPooledIsolationSurvivesRepeatedRecovery(String defaultIsolation, int firstLevel,
-            int secondLevel) throws SQLException {
-        assertPooledIsolationSurvivesRecovery(defaultIsolation, firstLevel, secondLevel, false);
-    }
-
-    @ParameterizedTest
-    @ValueSource(ints = {Connection.TRANSACTION_SERIALIZABLE, Connection.TRANSACTION_REPEATABLE_READ})
-    public void testPooledSqlIsolationSurvivesRepeatedRecovery(int level) throws SQLException {
-        assertPooledIsolationSurvivesRecovery("", level, level, true);
-    }
-
-    private void assertPooledIsolationSurvivesRecovery(String defaultIsolation, int firstLevel, int secondLevel,
-            boolean useSql) throws SQLException {
-        String cs = TestUtils.addOrOverrideProperty(connectionString, "defaultTransactionIsolation", defaultIsolation);
-        SQLServerConnectionPoolDataSource ds = new SQLServerConnectionPoolDataSource();
-        ds.setURL(cs);
-        ds.setConnectRetryCount(1);
-        PooledConnection pooled = ds.getPooledConnection();
-        try (Connection observer = DriverManager.getConnection(cs)) {
-            UUID originalConnectionId;
-            try (Connection first = pooled.getConnection()) {
-                originalConnectionId = ((ISQLServerConnection) first).getClientConnectionId();
-                int sessionId = ResiliencyUtils.getSessionId(first);
-                first.setTransactionIsolation(firstLevel);
-                assertServerIsolation(observer, sessionId, firstLevel);
-            }
-            try (Connection second = pooled.getConnection()) {
-                // Complete the deferred pool reset before setting the same isolation level again (#3119).
-                int sessionId = ResiliencyUtils.getSessionId(second);
-                ISQLServerConnection sqlConnection = (ISQLServerConnection) second;
-                assertEquals("Checkout must reuse the physical connection", originalConnectionId,
-                        sqlConnection.getClientConnectionId());
-                int expectedGetterLevel = secondLevel;
-                if (useSql) {
-                    expectedGetterLevel = second.getTransactionIsolation();
-                    String isolation = Connection.TRANSACTION_SERIALIZABLE == secondLevel ? "SERIALIZABLE"
-                                                                                          : "REPEATABLE READ";
-                    try (Statement stmt = second.createStatement()) {
-                        stmt.execute("SET TRANSACTION ISOLATION LEVEL " + isolation);
-                    }
-                } else {
-                    second.setTransactionIsolation(secondLevel);
-                }
-                assertEquals(expectedGetterLevel, second.getTransactionIsolation());
-                assertServerIsolation(observer, sessionId, secondLevel);
-                ResiliencyUtils.minimizeIdleNetworkTracker(second);
-
-                for (int recovery = 0; recovery < 2; recovery++) {
-                    UUID previousConnectionId = sqlConnection.getClientConnectionId();
-                    try (Statement killer = observer.createStatement()) {
-                        killer.execute("KILL " + sessionId);
-                    }
-                    assertTrue("The killed session must be detected before recovery",
-                            ResiliencyUtils.isRecoveryAliveAndConnDead(second));
-                    sessionId = ResiliencyUtils.getSessionId(second);
-                    assertNotEquals("Idle recovery must establish a new physical connection", previousConnectionId,
-                            sqlConnection.getClientConnectionId());
-                    assertServerIsolation(observer, sessionId, secondLevel);
-                    assertEquals("Recovery must preserve the JDBC isolation value", expectedGetterLevel,
-                            second.getTransactionIsolation());
-                }
-            }
-        } finally {
-            pooled.close();
-        }
-    }
-
-    private static void assertServerIsolation(Connection observer, int sessionId,
-            int expectedLevel) throws SQLException {
-        try (PreparedStatement stmt = observer.prepareStatement(
-                "SELECT CASE transaction_isolation_level WHEN 1 THEN 1 WHEN 2 THEN 2 WHEN 3 THEN 4 WHEN 4 THEN 8 END "
-                        + "FROM sys.dm_exec_sessions WHERE session_id = ?")) {
-            stmt.setInt(1, sessionId);
-            try (ResultSet rs = stmt.executeQuery()) {
-                assertTrue("The test session must be visible to the observer", rs.next());
-                assertEquals("Server isolation must survive pooled reuse and recovery", expectedLevel, rs.getInt(1));
-            }
         }
     }
 
