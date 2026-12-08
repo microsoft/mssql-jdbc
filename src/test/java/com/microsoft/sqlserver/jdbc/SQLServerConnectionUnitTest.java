@@ -21,6 +21,7 @@ import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -31,6 +32,7 @@ import static org.mockito.Mockito.when;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.sql.Connection;
 import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
@@ -49,6 +51,7 @@ import java.util.logging.Logger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 
 import com.azure.core.credential.AccessToken;
 import com.azure.core.credential.TokenRequestContext;
@@ -73,6 +76,97 @@ public class SQLServerConnectionUnitTest {
 
     SQLServerConnection mockConnection;
     Logger mockLogger;
+
+    @Test
+    public void testPooledIsolationResetBeforeConfiguredDefault() throws Exception {
+        for (String defaultIsolation : new String[] {null, "", "READ_COMMITTED", "SERIALIZABLE"}) {
+            SQLServerConnection connection = spy(new SQLServerConnection("pooled isolation reset test"));
+            connection.activeConnectionProperties = new Properties();
+            if (null != defaultIsolation) {
+                connection.activeConnectionProperties.setProperty("defaultTransactionIsolation", defaultIsolation);
+            }
+            TDSChannel channel = mock(TDSChannel.class);
+            Field channelField = SQLServerConnection.class.getDeclaredField("tdsChannel");
+            channelField.setAccessible(true);
+            channelField.set(connection, channel);
+            doNothing().when(connection).setTransactionIsolation(anyInt());
+
+            connection.resetPooledConnection();
+
+            InOrder order = inOrder(channel, connection);
+            order.verify(channel).resetPooledConnection();
+            order.verify(connection, times("READ_COMMITTED".equals(defaultIsolation) ? 2 : 1))
+                    .setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+            if ("SERIALIZABLE".equals(defaultIsolation)) {
+                order.verify(connection).setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
+            }
+        }
+    }
+
+    @Test
+    public void testRoutingResetPreservesIsolationDuringRecovery() throws Exception {
+        SQLServerConnection connection = new SQLServerConnection("routed recovery test");
+        IdleConnectionResiliency recovery = mock(IdleConnectionResiliency.class);
+        Field recoveryField = SQLServerConnection.class.getDeclaredField("sessionRecovery");
+        recoveryField.setAccessible(true);
+        recoveryField.set(connection, recovery);
+        Field isolation = SQLServerConnection.class.getDeclaredField("transactionIsolationLevel");
+        isolation.setAccessible(true);
+        isolation.setInt(connection, Connection.TRANSACTION_REPEATABLE_READ);
+
+        when(recovery.isReconnectRunning()).thenReturn(true);
+        connection.initResettableValues();
+        assertEquals(Connection.TRANSACTION_REPEATABLE_READ, isolation.getInt(connection),
+                "The routing reset must preserve the JDBC isolation cache during recovery");
+
+        when(recovery.isReconnectRunning()).thenReturn(false);
+        connection.initResettableValues();
+        assertEquals(Connection.TRANSACTION_READ_COMMITTED, isolation.getInt(connection),
+                "Ordinary initialization and checkout must still reset the JDBC isolation cache");
+    }
+
+    @Test
+    public void testPooledIsolationResetFailureIsPropagated() throws Exception {
+        SQLServerConnection connection = spy(new SQLServerConnection("pooled isolation reset failure test"));
+        connection.activeConnectionProperties = new Properties();
+        connection.activeConnectionProperties.setProperty("defaultTransactionIsolation", "SERIALIZABLE");
+        Field channelField = SQLServerConnection.class.getDeclaredField("tdsChannel");
+        channelField.setAccessible(true);
+        channelField.set(connection, mock(TDSChannel.class));
+        SQLServerException failure = new SQLServerException("reset failed", null);
+        doThrow(failure).when(connection).setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+
+        assertSame(failure, assertThrows(SQLServerException.class, connection::resetPooledConnection));
+        verify(connection, never()).setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
+    }
+
+    @Test
+    public void testConfiguredIsolationIsNotReappliedDuringRecovery() throws Exception {
+        SQLServerConnection connection = spy(new SQLServerConnection("isolation recovery test"));
+        connection.activeConnectionProperties = new Properties();
+        connection.activeConnectionProperties.setProperty("defaultTransactionIsolation", "SERIALIZABLE");
+        doNothing().when(connection).setTransactionIsolation(anyInt());
+
+        IdleConnectionResiliency recovery = mock(IdleConnectionResiliency.class);
+        Field recoveryField = SQLServerConnection.class.getDeclaredField("sessionRecovery");
+        recoveryField.setAccessible(true);
+        recoveryField.set(connection, recovery);
+        Method setSessionProperties = SQLServerConnection.class.getDeclaredMethod("setSessionProperties");
+        setSessionProperties.setAccessible(true);
+
+        // Initial login and checkout still apply the configured default.
+        setSessionProperties.invoke(connection);
+        verify(connection).setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
+
+        when(recovery.isReconnectRunning()).thenReturn(true);
+        setSessionProperties.invoke(connection);
+        setSessionProperties.invoke(connection);
+        verify(connection, times(1)).setTransactionIsolation(anyInt());
+
+        when(recovery.isReconnectRunning()).thenReturn(false);
+        setSessionProperties.invoke(connection);
+        verify(connection, times(2)).setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
+    }
 
     /*
      * Regression tests for issue #2999: a transient Managed Identity credential retrieval failure must not become

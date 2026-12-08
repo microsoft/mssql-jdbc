@@ -1628,7 +1628,9 @@ public interface ISQLServerDataSource extends javax.sql.CommonDataSource {
     void setConcatNullYieldsNull(String concatNullYieldsNull);
 
     /**
-     * Sets the default transaction isolation level for the connection.
+     * Sets the default transaction isolation level applied when the connection is established or checked out of a
+     * connection pool. When this property is not set, pooled checkout uses {@link java.sql.Connection#TRANSACTION_READ_COMMITTED}.
+     * Idle connection recovery preserves the active session's isolation level instead of reapplying this default.
      * 
      * @param level
      *        A String that contains the transaction isolation level (e.g. "READ_COMMITTED").
