@@ -6443,10 +6443,6 @@ final class TDSWriter {
         // store the time and minutesOffset portion of DATETIME2 and DATETIMEOFFSET to be used with date portion
         byte[] encodedBytesForEncryption = null;
 
-        int secondsSinceMidnight = 0;
-        long divisor = 0;
-        long scaledNanos = 0;
-
         // First, for types with a time component, write the scaled nanos since midnight
         if (SSType.TIME == ssType || SSType.DATETIME2 == ssType || SSType.DATETIMEOFFSET == ssType) {
             assert subSecondNanos >= 0;
@@ -6454,26 +6450,19 @@ final class TDSWriter {
             assert scale >= 0;
             assert scale <= TDS.MAX_FRACTIONAL_SECONDS_SCALE;
 
-            secondsSinceMidnight = cal.get(Calendar.SECOND) + 60 * cal.get(Calendar.MINUTE)
+            int secondsSinceMidnight = cal.get(Calendar.SECOND) + 60 * cal.get(Calendar.MINUTE)
                     + 60 * 60 * cal.get(Calendar.HOUR_OF_DAY);
 
             // Scale nanos since midnight to the desired scale, rounding the value as necessary
-            divisor = Nanos.PER_MAX_SCALE_INTERVAL
+            long divisor = Nanos.PER_MAX_SCALE_INTERVAL
                     * (long) Math.pow(10, TDS.MAX_FRACTIONAL_SECONDS_SCALE - (double) scale);
 
             // The scaledNanos variable represents the fractional seconds of the value at the scale
             // indicated by the scale variable. So, for example, scaledNanos = 3 means 300 nanoseconds
             // at scale TDS.MAX_FRACTIONAL_SECONDS_SCALE, but 3000 nanoseconds at
             // TDS.MAX_FRACTIONAL_SECONDS_SCALE - 1
-            scaledNanos = (((long) Nanos.PER_SECOND * secondsSinceMidnight + getRoundedSubSecondNanos(subSecondNanos)
-                    + divisor / 2) / divisor) * divisor / 100;
-
-            // for encrypted time value, SQL server cannot do rounding or casting,
-            // So, driver needs to cast it before encryption.
-            if (SSType.TIME == ssType && 864000000000L <= scaledNanos) {
-                scaledNanos = (((long) Nanos.PER_SECOND * secondsSinceMidnight
-                        + getRoundedSubSecondNanos(subSecondNanos)) / divisor) * divisor / 100;
-            }
+            long scaledNanos = ((long) Nanos.PER_SECOND * secondsSinceMidnight
+                    + getRoundedSubSecondNanos(subSecondNanos) + divisor / 2) / divisor;
 
             // SQL Server rounding behavior indicates that it always rounds up unless
             // we are at the max value of the type(NOT every day), in which case it truncates.
@@ -6510,6 +6499,9 @@ final class TDSWriter {
                     }
                 }
             }
+
+            // AE normalizes time to scale 7, after rounding and handling overflow at the requested scale.
+            scaledNanos = scaledNanos * divisor / Nanos.PER_MAX_SCALE_INTERVAL;
 
             // Encode the scaled nanos to TDS
             int encodedLength = TDS.nanosSinceMidnightLength(TDS.MAX_FRACTIONAL_SECONDS_SCALE);
@@ -6574,21 +6566,6 @@ final class TDSWriter {
             if (SSType.DATE == ssType) {
                 cipherText = SQLServerSecurityUtility.encryptWithKey(encodedBytes, cryptoMeta, con, statement);
             } else if (SSType.DATETIME2 == ssType) {
-                // for Max value, does not round up, do casting instead.
-                if ((3652058 == daysIntoCE) && // 9999-12-31
-                        (864000000000L == scaledNanos)) { // 24:00:00 in nanoseconds
-                    // does not round up
-                    scaledNanos = (((long) Nanos.PER_SECOND * secondsSinceMidnight
-                            + getRoundedSubSecondNanos(subSecondNanos)) / divisor) * divisor / 100;
-
-                    int encodedLength = TDS.nanosSinceMidnightLength(TDS.MAX_FRACTIONAL_SECONDS_SCALE);
-                    byte[] encodedNanoBytes = scaledNanosToEncodedBytes(scaledNanos, encodedLength);
-
-                    // for DATETIME2 sends both date and time part together for encryption
-                    encodedBytesForEncryption = new byte[encodedLength + 3];
-                    System.arraycopy(encodedNanoBytes, 0, encodedBytesForEncryption, 0, encodedNanoBytes.length);
-                }
-
                 if (encodedBytesForEncryption == null) {
                     MessageFormat form = new MessageFormat(SQLServerException.getErrString("R_NullValue"));
                     Object[] msgArgs1 = {"encodedBytesForEncryption"};
@@ -6601,21 +6578,6 @@ final class TDSWriter {
                 cipherText = SQLServerSecurityUtility.encryptWithKey(encodedBytesForEncryption, cryptoMeta, con,
                         statement);
             } else {
-                // for Max value, does not round up, do casting instead.
-                if ((3652058 == daysIntoCE) && // 9999-12-31
-                        (864000000000L == scaledNanos)) { // 24:00:00 in nanoseconds
-                    // does not round up
-                    scaledNanos = (((long) Nanos.PER_SECOND * secondsSinceMidnight
-                            + getRoundedSubSecondNanos(subSecondNanos)) / divisor) * divisor / 100;
-
-                    int encodedLength = TDS.nanosSinceMidnightLength(TDS.MAX_FRACTIONAL_SECONDS_SCALE);
-                    byte[] encodedNanoBytes = scaledNanosToEncodedBytes(scaledNanos, encodedLength);
-
-                    // for DATETIMEOFFSET sends date, time and offset part together for encryption
-                    encodedBytesForEncryption = new byte[encodedLength + 5];
-                    System.arraycopy(encodedNanoBytes, 0, encodedBytesForEncryption, 0, encodedNanoBytes.length);
-                }
-
                 if (encodedBytesForEncryption == null) {
                     MessageFormat form = new MessageFormat(SQLServerException.getErrString("R_NullValue"));
                     Object[] msgArgs1 = {"encodedBytesForEncryption"};
