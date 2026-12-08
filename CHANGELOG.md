@@ -10,7 +10,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/)
 - **Add Adaptive Input Parameter Sizing** [#3071](https://github.com/microsoft/mssql-jdbc/pull/3071)
   - **What was added**: The opt-in `stringParameterDefaultLength` connection property and corresponding DataSource getter and setter, with per-parameter high-water declaration sizing for eligible character and binary inputs.
   - **Who benefits**: Applications seeking more stable RPC parameter declarations as input lengths vary across executions and batch entries.
-  - **Impact**: The default remains disabled (`0`). Enforced parameter definitions and usable explicit length hints take precedence; Always Encrypted parameters, output parameters, streams, and explicit LONG/LOB types retain their existing sizing behavior. The configured floor never truncates actual data.
+  - **Impact**: The default remains disabled (`0`). Enforced parameter definitions and usable explicit length hints take precedence. Statements honoring Always Encrypted for parameters bypass adaptive sizing entirely, including plaintext inputs; output parameters, streams, and explicit LONG/LOB types also retain their existing sizing behavior. The configured floor never truncates actual data.
   - **Application action required**: Set a positive `stringParameterDefaultLength` to opt in. Size floors use encoded bytes for `varchar`, UTF-16 code units for `nvarchar`, and bytes for `varbinary`.
 
 ### Changed
