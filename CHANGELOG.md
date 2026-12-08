@@ -3,6 +3,94 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](http://keepachangelog.com/)
 
+## [14.1.1] Preview Release
+
+### Added
+
+- **Add Adaptive Input Parameter Sizing** [#3071](https://github.com/microsoft/mssql-jdbc/pull/3071)
+  - **What was added**: The opt-in `stringParameterDefaultLength` connection property and corresponding DataSource getter and setter, with per-parameter high-water declaration sizing for eligible character and binary inputs.
+  - **Who benefits**: Applications seeking more stable RPC parameter declarations as input lengths vary across executions and batch entries.
+  - **Impact**: The default remains disabled (`0`). Enforced parameter definitions and usable explicit length hints take precedence. Statements honoring Always Encrypted for parameters bypass adaptive sizing entirely, including plaintext inputs; output parameters, streams, and explicit LONG/LOB types also retain their existing sizing behavior. The configured floor never truncates actual data.
+  - **Application action required**: Set a positive `stringParameterDefaultLength` to opt in. Size floors use encoded bytes for `varchar`, UTF-16 code units for `nvarchar`, and bytes for `varbinary`.
+
+### Changed
+
+- **Upgrade Azure SDK and Transitive Jackson Dependencies** [#3081](https://github.com/microsoft/mssql-jdbc/pull/3081)
+  - **What was changed**: Upgraded `azure-security-keyvault-keys` to 4.11.3, `azure-identity` to 1.18.7, and `azure-core-http-netty` to 1.16.8, bringing in Jackson databind 2.18.11.
+  - **Who benefits**: Applications using the optional Azure SDK integrations.
+  - **Impact**: Addresses the reported Jackson databind security advisories through upstream Azure SDK updates without driver-specific Jackson overrides.
+
+- **Improve Federated Authentication Packet Diagnostic Masking** [#3124](https://github.com/microsoft/mssql-jdbc/pull/3124)
+  - **What was changed**: Masked access-token payload bytes in FedAuth packet diagnostics, including tokens spanning multiple packets, while retaining packet headers and length fields.
+  - **Who benefits**: Applications collecting detailed driver packet traces during Microsoft Entra authentication.
+  - **Impact**: Token bytes are replaced with diagnostic placeholders; bytes transmitted to SQL Server and authentication behavior are unchanged.
+
+- **Enhance DataSource Diagnostic Value Filtering** [#3125](https://github.com/microsoft/mssql-jdbc/pull/3125)
+  - **What was changed**: Applied shared, case-insensitive credential filtering to DataSource property tracing and JDBC URL parsing, and retained method-only tracing for complete URLs and JNDI References across ordinary, pooled, and XA DataSources.
+  - **Who benefits**: Applications collecting detailed driver diagnostics, including those using credential-bearing connection properties.
+  - **Impact**: Credential values are omitted from diagnostic records while ordinary properties remain traceable. Stored properties, returned URLs, JNDI reconstruction, connection behavior, and driver-only use without the JNDI module are unchanged.
+
+- **Strengthen Feature Acknowledgement and Session State Validation** [#3129](https://github.com/microsoft/mssql-jdbc/pull/3129)
+  - **What was changed**: Validated server-provided feature acknowledgement lengths and feature-specific payload limits before allocation or reading, and checked session state headers, extended lengths, and payload boundaries before copying.
+  - **Who benefits**: Applications establishing connections or using idle connection resiliency.
+  - **Impact**: Malformed responses are rejected through the existing invalid-TDS error handling; routing acknowledgement behavior is preserved.
+
+- **Avoid Unused Prepared-Handle Cache Keys When Statement Pooling Is Disabled** [#3121](https://github.com/microsoft/mssql-jdbc/pull/3121)
+  - **What was changed**: Skipped prepared-handle cache-key allocation and hash calculation for cache lookup and registration when statement pooling is disabled.
+  - **Who benefits**: Applications using prepared statements without statement pooling.
+  - **Impact**: Reduces unnecessary work without changing enabled-pooling behavior, parsed-SQL caching, or reuse of a statement's own server handle.
+
+### Fixed
+
+- **Fix Stored-Procedure Routing and Typed Values in Direct Execution** [#3083](https://github.com/microsoft/mssql-jdbc/pull/3083)
+  - **What was fixed**: Routed stored-procedure calls through typed RPC execution and corrected direct literal handling for numeric targets, temporal values and Calendar time zones, national character types, negative values, adjacent keywords, unset parameters, and generated keys.
+  - **Who benefits**: Applications using `prepareMethod=none`, or `scopeTempTablesToConnection` when it selects direct execution.
+  - **Impact**: Ordinary supported SQL remains direct. Stored-procedure statements use unprepared RPC under `none` and the normal prepared path under `scopeTempTablesToConnection`; local temporary tables created inside an RPC do not persist after it returns.
+  - **Application action required**: Create local temporary tables separately on the connection if they must remain available across calls. Always Encrypted remains unsupported with `prepareMethod=none`.
+
+- **Fall Back to Typed RPC for Parameters That Cannot Be Inlined** [#3086](https://github.com/microsoft/mssql-jdbc/pull/3086)
+  - **What was fixed**: Retried client-side unsupported-literal cases, including streams/readers, SQLXML, output parameters, TVPs, and subnormal doubles, through unprepared `sp_executesql` RPC before any direct SQL is submitted.
+  - **Who benefits**: Applications using direct execution with parameters requiring typed transport.
+  - **Impact**: The statement permanently switches to unprepared RPC without creating a prepared handle. Batches retry before submission, preserving values and avoiding duplicate execution; unrelated SQL errors do not trigger this switch.
+  - **Application action required**: Create local temporary tables separately if later calls need them; temporary tables created inside the fallback RPC are scoped to that call, even after rebinding inlineable values.
+
+- **Fix Direct Batch Update Counts and Error Reporting** [#3102](https://github.com/microsoft/mssql-jdbc/pull/3102), [#3114](https://github.com/microsoft/mssql-jdbc/pull/3114)
+  - **What was fixed**: Preserved multi-row and zero-row update counts, used JDBC missing-count and failed-entry sentinels, exposed `BatchUpdateException`, and continued response processing to detect later SQL errors and unexpected result sets even after count slots are filled.
+  - **Who benefits**: Applications calling `executeBatch()` or `executeLargeBatch()` under `prepareMethod=none`, or `scopeTempTablesToConnection` when it selects direct execution.
+  - **Impact**: Direct batches retain combined-script execution. Unexpected result sets, including trailing SELECT results previously ignored, can now cause `BatchUpdateException`. Count attribution for conditional or compound SQL remains positional and may differ from `prepexec`; an exception does not imply earlier changes were rolled back.
+  - **Application action required**: Do not include result-producing commands in batches. Manage transaction rollback explicitly when needed, and do not use positional counts from conditional or compound direct batches as a safe basis for retrying individual parameter sets.
+
+- **Preserve Batch Values When Retrying Rejected Cached Prepared Handles** [#3118](https://github.com/microsoft/mssql-jdbc/pull/3118)
+  - **What was fixed**: Reloaded the first unexecuted batch entry and rebuilt its parameter definitions when SQL Server rejects a cached prepared handle with error 586 or 8179, including renewed Always Encrypted definitions.
+  - **Who benefits**: Applications executing prepared-statement batches with statement pooling enabled.
+  - **Impact**: Prevents skipped entries, duplicate values, and silent data corruption during handle-rejection retries; single-statement execution is unchanged.
+
+- **Close Internal Statements in Metadata Queries and FMTONLY Retries** [#3097](https://github.com/microsoft/mssql-jdbc/pull/3097), [#3099](https://github.com/microsoft/mssql-jdbc/pull/3099)
+  - **What was fixed**: Closed internal statements on metadata failures and fallback paths, arranged for `getIndexInfo()` statements to close with their returned result sets, and closed replaced FMTONLY statements.
+  - **Who benefits**: Applications repeatedly querying metadata on long-lived or pooled physical connections.
+  - **Impact**: Prevents statement and reconnect-listener retention while preserving metadata results, fallback behavior, and caller ownership of returned result sets.
+
+- **Release Activity IDs When Worker Threads Terminate** [#3098](https://github.com/microsoft/mssql-jdbc/pull/3098)
+  - **What was fixed**: Replaced the global thread-ID activity map with thread-local storage so activity context follows the worker thread's lifetime.
+  - **Who benefits**: Applications with frequently replaced worker threads, including connection pools that create and close physical connections on different threads.
+  - **Impact**: Prevents stale activity entries from accumulating after thread termination; activity sequencing, explicit cleanup, public APIs, and the TDS wire format are unchanged.
+
+- **Fix Historical `OffsetDateTime` and `DateTimeOffset` Conversion** [#3093](https://github.com/microsoft/mssql-jdbc/pull/3093)
+  - **What was fixed**: Corrected `OffsetDateTime` parameter encoding and conversions to and from `DateTimeOffset` for dates before the Gregorian cutover, including nonzero offsets.
+  - **Who benefits**: Applications storing historical dates in `datetimeoffset` columns or round-tripping them through `java.time`.
+  - **Impact**: Prevents silent date shifts for affected historical values; values on or after 1582-10-15 and existing Timestamp-based `DateTimeOffset` behavior remain unchanged. Direct `OffsetDateTime` binding also stores cutover-gap dates correctly, but the hybrid-calendar `DateTimeOffset` representation still cannot hold UTC dates from 1582-10-05 through 1582-10-14.
+  - **Application action required**: Review historical data written through affected conversions for date shifts. Use `OffsetDateTime` binding when writing cutover-gap dates and account for the existing hybrid-calendar limitation when reading them.
+
+- **Expand Direct-Execution Regression Coverage and Quarantine Always Encrypted Cases** [#3091](https://github.com/microsoft/mssql-jdbc/pull/3091), [#3088](https://github.com/microsoft/mssql-jdbc/pull/3088)
+  - **What was fixed**: Added `prepareMethod=none` parity and recovery coverage for metadata, errors, warnings, streams, timeouts, and transactions; temporarily disabled only the affected Always Encrypted `none` cases after connection-reset failures.
+  - **Who benefits**: Contributors and CI pipelines validating direct-execution behavior.
+  - **Impact**: Test-only changes improve regression coverage and isolate unsupported Always Encrypted cases without changing production behavior or disabling other prepare-mode coverage.
+
+### Maintenance
+
+- Updated CodeQL GitHub Actions from 4.38.2 to 4.39.1 [#3078](https://github.com/microsoft/mssql-jdbc/pull/3078).
+- Added the previously omitted JAAS configuration fix to the 13.2.0 release notes [#3120](https://github.com/microsoft/mssql-jdbc/pull/3120).
+
 ## [14.1.0] Preview Release
 
 ### Added
