@@ -4,6 +4,7 @@
  */
 package com.microsoft.sqlserver.jdbc;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -24,16 +25,29 @@ import static org.mockito.Mockito.when;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.SQLTimeoutException;
+import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
+import java.util.Calendar;
+import java.util.GregorianCalendar;
+import java.util.TimeZone;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
+import org.mockito.ArgumentCaptor;
 import org.mockito.MockedConstruction;
 
 import com.microsoft.sqlserver.jdbc.SQLServerConnection.CityHash128Key;
@@ -246,5 +260,191 @@ public class SQLServerPreparedStatementUnitTest {
             verify(first, never()).close();
         }
         verify(first).close();
+    }
+
+    private SQLCollation collation(int info) throws Exception {
+        TDSReader reader = mock(TDSReader.class);
+        when(reader.readInt()).thenReturn(info);
+        return new SQLCollation(reader);
+    }
+
+    private SQLServerConnection connection(SQLCollation collation, boolean unicode) {
+        SQLServerConnection connection = mock(SQLServerConnection.class);
+        when(connection.getDatabaseCollation()).thenReturn(collation);
+        when(connection.sendStringParametersAsUnicode()).thenReturn(unicode);
+        when(connection.isKatmaiOrLater()).thenReturn(true);
+        when(connection.getTrustedServerNameAE()).thenReturn("normalization-test");
+        when(connection.getResponseBuffering()).thenReturn("adaptive");
+        return connection;
+    }
+
+    private CryptoMetadata metadata() throws Exception {
+        CryptoMetadata metadata = new CryptoMetadata(null, (short) 0, (byte) 2, null, (byte) 1, (byte) 1);
+        SQLServerEncryptionAlgorithm algorithm = mock(SQLServerEncryptionAlgorithm.class);
+        when(algorithm.encryptData(any(byte[].class))).thenAnswer(invocation -> invocation.getArgument(0));
+        metadata.setEncryptionAlgorithm(algorithm);
+        return metadata;
+    }
+
+    static Stream<Arguments> strings() {
+        return Stream.of(Arguments.of(0x0409, "na\u00efve caf\u00e9", "windows-1252"),
+                Arguments.of(0x0411, "\u3053\u3093\u306b\u3061\u306f", "windows-31j"),
+                Arguments.of(0x04000409, "\u041f\u0440\u0438\u0432\u0435\u0442 \u3053\u3093", "UTF-8"),
+                Arguments.of(0x04000409, repeat("a\u00e9", 3500), "UTF-8"),
+                Arguments.of(0x0411, repeat("\u3053", 4900), "windows-31j"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("strings")
+    public void testVarcharParameterLengthIsEncodedByteCount(int info, String value, String charset) throws Exception {
+        for (boolean unicode : new boolean[] {false, true}) {
+            for (JDBCType type : new JDBCType[] {JDBCType.VARCHAR, JDBCType.LONGVARCHAR, JDBCType.CHAR}) {
+                SQLServerConnection connection = connection(collation(info), unicode);
+                Parameter parameter = new Parameter(true);
+                parameter.setValue(type, value, JavaType.STRING, null, null, null, null, connection, false,
+                        SQLServerStatementColumnEncryptionSetting.ENABLED, 1, "SELECT ?", null, false);
+                assertEquals(value.getBytes(Charset.forName(charset)).length, parameter.getValueLength(),
+                        type + ", sendStringParametersAsUnicode=" + unicode);
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("strings")
+    public void testVarcharPlaintextUsesDatabaseCharset(int info, String value, String charset) throws Exception {
+        SQLCollation collation = collation(info);
+        SQLServerConnection connection = connection(collation, true);
+        for (JDBCType type : new JDBCType[] {JDBCType.VARCHAR, JDBCType.CHAR, JDBCType.LONGVARCHAR}) {
+            DTV dtv = new DTV();
+            dtv.setValue(collation, JDBCType.NVARCHAR, value, JavaType.STRING, null, null, null, connection, false);
+            dtv.cryptoMeta = metadata();
+            dtv.setJdbcTypeSetByUser(type, value.getBytes(Charset.forName(charset)).length);
+            TDSWriter writer = mock(TDSWriter.class);
+            try (SQLServerStatement statement = new SQLServerStatement(connection, ResultSet.TYPE_FORWARD_ONLY,
+                    ResultSet.CONCUR_READ_ONLY, SQLServerStatementColumnEncryptionSetting.ENABLED)) {
+                dtv.sendByRPC("@p", null, collation, dtv.valueLength, 0, false, writer, statement);
+            }
+            ArgumentCaptor<byte[]> plaintext = ArgumentCaptor.forClass(byte[].class);
+            verify(writer).writeEncryptedRPCByteArray(plaintext.capture());
+            assertArrayEquals(value.getBytes(Charset.forName(charset)), plaintext.getValue());
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("strings")
+    public void testNvarcharPlaintextRemainsUtf16(int info, String value, String charset) throws Exception {
+        SQLCollation collation = collation(info);
+        SQLServerConnection connection = connection(collation, true);
+        DTV dtv = new DTV();
+        dtv.setValue(collation, JDBCType.NVARCHAR, value, JavaType.STRING, null, null, null, connection, false);
+        dtv.cryptoMeta = metadata();
+        dtv.setJdbcTypeSetByUser(JDBCType.NVARCHAR, value.length());
+        DTVExecuteOp operation = mock(DTVExecuteOp.class);
+        dtv.executeOp(operation);
+        ArgumentCaptor<byte[]> plaintext = ArgumentCaptor.forClass(byte[].class);
+        verify(operation).execute(any(DTV.class), plaintext.capture());
+        assertArrayEquals(value.getBytes(StandardCharsets.UTF_16LE), plaintext.getValue());
+    }
+
+    @Test
+    public void testNullAndEmptyStringParameterLengths() throws Exception {
+        SQLServerConnection connection = connection(collation(0x04000409), true);
+        for (String value : new String[] {null, ""}) {
+            for (JDBCType type : new JDBCType[] {JDBCType.VARCHAR, JDBCType.LONGVARCHAR, JDBCType.NVARCHAR}) {
+                Parameter parameter = new Parameter(true);
+                parameter.setValue(type, value, JavaType.STRING, null, null, null, null, connection, false,
+                        SQLServerStatementColumnEncryptionSetting.ENABLED, 1, "SELECT ?", null, false);
+                assertEquals(0, parameter.getValueLength());
+            }
+        }
+    }
+
+    static Stream<Arguments> decimals() {
+        return Stream
+                .of("12345678.91", "-12345678.91", "0.00", "99999999999999999999999999999999999999",
+                        "-99999999999999999999999999999999999999")
+                .flatMap(value -> Stream.of(Arguments.of(JDBCType.DECIMAL, value),
+                        Arguments.of(JDBCType.NUMERIC, value)));
+    }
+
+    @ParameterizedTest
+    @MethodSource("decimals")
+    public void testDecimalPlaintextHasSignAndSixteenMagnitudeBytes(JDBCType type, String value) throws Exception {
+        SQLServerConnection connection = connection(collation(0x0409), true);
+        BigDecimal decimal = new BigDecimal(value);
+        DTV dtv = new DTV();
+        dtv.setValue(connection.getDatabaseCollation(), type, decimal, JavaType.BIGDECIMAL, null, null, decimal.scale(),
+                connection, false);
+        dtv.cryptoMeta = metadata();
+        dtv.setJdbcTypeSetByUser(type, 38);
+        DTVExecuteOp operation = mock(DTVExecuteOp.class);
+        dtv.executeOp(operation);
+        ArgumentCaptor<byte[]> plaintext = ArgumentCaptor.forClass(byte[].class);
+        verify(operation).execute(any(DTV.class), plaintext.capture());
+        byte[] expected = new byte[17];
+        expected[0] = (byte) (decimal.signum() < 0 ? 0 : 1);
+        BigInteger magnitude = decimal.unscaledValue().abs();
+        for (int i = 1; i < expected.length; i++) {
+            expected[i] = magnitude.byteValue();
+            magnitude = magnitude.shiftRight(8);
+        }
+        assertArrayEquals(expected, plaintext.getValue());
+    }
+
+    static Stream<Arguments> midnightCases() {
+        Stream.Builder<Arguments> cases = Stream.builder();
+        for (int scale = 0; scale <= 7; scale++) {
+            for (SSType type : new SSType[] {SSType.DATETIME2, SSType.DATETIMEOFFSET, SSType.TIME}) {
+                for (String date : new String[] {"2024-02-28", "2024-12-31", "9999-12-31"}) {
+                    cases.add(Arguments.of(type, scale, date, 999999999));
+                    if (scale <= 2) {
+                        cases.add(Arguments.of(type, scale, date, 999000000));
+                    }
+                }
+            }
+        }
+        return cases.build();
+    }
+
+    @ParameterizedTest
+    @MethodSource("midnightCases")
+    public void testTemporalMidnightRounding(SSType type, int scale, String date, int nanos) throws Exception {
+        SQLServerConnection connection = connection(collation(0x0409), true);
+        TDSWriter writer = new TDSWriter(null, connection);
+        writer.setCryptoMetaData(metadata());
+        LocalDate inputDate = LocalDate.parse(date);
+        GregorianCalendar calendar = new GregorianCalendar(TimeZone.getTimeZone("UTC"));
+        calendar.clear();
+        calendar.set(inputDate.getYear(), inputDate.getMonthValue() - 1, inputDate.getDayOfMonth(), 23, 59, 59);
+        short offset = 330;
+        byte[] actual = writer.writeEncryptedScaledTemporal(calendar, nanos, scale, type, offset, null);
+        boolean truncate = SSType.TIME == type || inputDate.getYear() == 9999;
+        LocalDate expectedDate = truncate ? inputDate : inputDate.plusDays(1);
+        long quantum = (long) Math.pow(10, 7 - scale);
+        long expectedTime = truncate ? 864000000000L - quantum : 0;
+        byte[] expected = new byte[SSType.TIME == type ? 5 : SSType.DATETIME2 == type ? 8 : 10];
+        putLittleEndian(expected, 0, expectedTime, 5);
+        if (SSType.TIME != type) {
+            putLittleEndian(expected, 5, ChronoUnit.DAYS.between(LocalDate.of(1, 1, 1), expectedDate), 3);
+            assertEquals(expectedDate.getYear(), calendar.get(Calendar.YEAR));
+        }
+        if (SSType.DATETIMEOFFSET == type) {
+            putLittleEndian(expected, 8, offset, 2);
+        }
+        assertArrayEquals(expected, actual);
+    }
+
+    private void putLittleEndian(byte[] bytes, int start, long value, int length) {
+        for (int i = 0; i < length; i++) {
+            bytes[start + i] = (byte) (value >> (i * 8));
+        }
+    }
+
+    private static String repeat(String value, int count) {
+        StringBuilder builder = new StringBuilder(value.length() * count);
+        for (int i = 0; i < count; i++) {
+            builder.append(value);
+        }
+        return builder.toString();
     }
 }

@@ -325,7 +325,9 @@ final class DTV {
         }
 
         void execute(DTV dtv, String strValue) throws SQLServerException {
-            if (dtv.getJdbcType() == JDBCType.GUID) {
+            if (null != cryptoMeta) {
+                execute(dtv, null == strValue ? null : strValue.getBytes(collation.getCharset()));
+            } else if (dtv.getJdbcType() == JDBCType.GUID) {
                 tdsWriter.writeRPCUUID(name, UUID.fromString(strValue), isOutParam);
             } else if (dtv.getJdbcType() == JDBCType.JSON) {
                 tdsWriter.writeRPCJson(name, strValue, isOutParam);
@@ -1683,14 +1685,15 @@ final class DTV {
                             else if ((JDBCType.NVARCHAR == jdbcTypeSetByUser) || (JDBCType.NCHAR == jdbcTypeSetByUser)
                                     || (JDBCType.LONGNVARCHAR == jdbcTypeSetByUser)) {
                                 byteValue = ((String) value).getBytes(UTF_16LE);
+                                op.execute(this, byteValue);
                             }
-                            // Each character is represented using 1 bytes in VARCHAR
+                            // SendByRPCOp encodes non-Unicode plaintext using the RPC collation.
                             else if ((JDBCType.VARCHAR == jdbcTypeSetByUser) || (JDBCType.CHAR == jdbcTypeSetByUser)
                                     || (JDBCType.LONGVARCHAR == jdbcTypeSetByUser)) {
-                                byteValue = ((String) value).getBytes();
+                                op.execute(this, (String) value);
+                            } else {
+                                op.execute(this, byteValue);
                             }
-
-                            op.execute(this, byteValue);
                         } else
                             op.execute(this, (String) value);
                     }
@@ -1808,8 +1811,8 @@ final class DTV {
                         } else {
                             BigDecimal bigDecimalVal = (BigDecimal) value;
                             byte[] decimalToByte = DDC.convertBigDecimalToBytes(bigDecimalVal, bigDecimalVal.scale());
-                            byteValue = new byte[16];
-                            // removing the precision and scale information from the decimalToByte array
+                            byteValue = new byte[TDSWriter.BIGDECIMAL_MAX_LENGTH];
+                            // Skip the scale and length headers; retain the sign and 16-byte magnitude.
                             System.arraycopy(decimalToByte, 2, byteValue, 0, decimalToByte.length - 2);
                             this.setScale(bigDecimalVal.scale());
 
