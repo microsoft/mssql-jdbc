@@ -5,12 +5,14 @@ import static org.mockito.Mockito.*;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.Arrays;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
@@ -23,6 +25,8 @@ import org.mockito.MockitoAnnotations;
 public class TDSTokenHandlerTest {
 
     private static final String INVALID_TDS = "simulated invalid TDS";
+    private static final String FEATURE_ACK_INVALID_TDS = SQLServerException.getErrString("R_invalidTDS");
+    private static final int MAX_TOKEN_DATA_LENGTH = 1024 * 1024;
     private SQLServerConnection con;
     private TDSCommand command;
 
@@ -254,5 +258,374 @@ public class TDSTokenHandlerTest {
         assertEquals(expectedErrorMessage, generatedError.getErrorMessage(), 
                 "Generated error should have R_severeError message for fatal errors");
        
+    }
+
+    /**
+     * FEATUREEXTACK, SESSIONSTATE, and FEDAUTHINFO length validation and parsing tests.
+     */
+    @Nested
+    class FeatureExtAckTests {
+        private SQLServerConnection connection;
+        private TDSCommand command;
+
+        @BeforeEach
+        void setUpFeatureExtAck() throws SQLServerException {
+            connection = new SQLServerConnection("FeatureExtAckTest");
+            connection.columnEncryptionSetting = ColumnEncryptionSetting.DISABLED.toString();
+            command = mock(TDSCommand.class);
+            when(command.getTDSWriter()).thenReturn(mock(TDSWriter.class));
+            when(command.readingResponse()).thenReturn(false);
+        }
+
+        @ParameterizedTest
+        @ValueSource(ints = {-1, Integer.MIN_VALUE})
+        void testNegativeLengthsAreRejected(int declaredLength) {
+            SQLServerException error = assertThrows(SQLServerException.class, () -> TDSParser.parse(
+                    reader(feature(TDS.TDS_FEATURE_EXT_AE, declaredLength, new byte[0], false).array()),
+                    "FeatureExtAckTest"));
+            assertEquals(FEATURE_ACK_INVALID_TDS, error.getMessage());
+        }
+
+        @ParameterizedTest
+        @ValueSource(ints = {1024 * 1024 + 1, 128 * 1024 * 1024, Integer.MAX_VALUE})
+        void testOversizedLengthIsRejectedBeforeReadingBody(int declaredLength) throws SQLServerException {
+            assertRejectedBeforeReadingBody(TDS.TDS_FEATURE_EXT_AE, declaredLength);
+        }
+
+        @Test
+        void testPerFeatureLimitsAreEnforcedBeforeReadingBody() throws SQLServerException {
+            assertRejectedBeforeReadingBody(TDS.TDS_FEATURE_EXT_FEDAUTH, 1);
+            assertRejectedBeforeReadingBody(TDS.TDS_FEATURE_EXT_VECTORSUPPORT, 2);
+            assertRejectedBeforeReadingBody(TDS.TDS_FEATURE_EXT_JSONSUPPORT, 2);
+            assertRejectedBeforeReadingBody(TDS.TDS_FEATURE_EXT_ENHANCEDROUTING, 2);
+            assertRejectedBeforeReadingBody(TDS.TDS_FEATURE_EXT_DATACLASSIFICATION, 3);
+            assertRejectedBeforeReadingBody(TDS.TDS_FEATURE_EXT_UTF8SUPPORT, 5);
+            assertRejectedBeforeReadingBody(TDS.TDS_FEATURE_EXT_AZURESQLDNSCACHING, 5);
+            assertRejectedBeforeReadingBody(TDS.TDS_FEATURE_EXT_USERAGENT, 5);
+        }
+
+        @Test
+        void testShortFixedLengthBodiesKeepFeatureErrors() {
+            byte[] features = {TDS.TDS_FEATURE_EXT_DATACLASSIFICATION, TDS.TDS_FEATURE_EXT_VECTORSUPPORT,
+                    TDS.TDS_FEATURE_EXT_JSONSUPPORT, TDS.TDS_FEATURE_EXT_ENHANCEDROUTING};
+            String[] errors = {"R_UnknownDataClsTokenNumber", "R_unknownVectorSupportValue", "R_unknownJSONSupportValue",
+                    "R_enhancedRoutingFeatureAckContainsExtraData"};
+            for (int i = 0; i < features.length; i++) {
+                byte[] response = feature(features[i], 0, new byte[0], true).array();
+                SQLServerException error = assertThrows(SQLServerException.class,
+                        () -> TDSParser.parse(reader(response), "FeatureExtAckTest"));
+                assertEquals(SQLServerException.getErrString(errors[i]), error.getMessage());
+            }
+        }
+
+        @Test
+        void testSmallFeaturesAcceptBodiesUpToLimit() throws SQLServerException {
+            byte[] features = {TDS.TDS_FEATURE_EXT_UTF8SUPPORT, TDS.TDS_FEATURE_EXT_AZURESQLDNSCACHING,
+                    TDS.TDS_FEATURE_EXT_USERAGENT};
+            for (byte featureId : features) {
+                TDSParser.parse(reader(feature(featureId, 4, new byte[] {1, 0, 0, 0}, true).array()),
+                        "FeatureExtAckTest");
+            }
+        }
+
+        @Test
+        void testIgnoredAcknowledgementsDuringRoutingKeepGeneralLimit() throws Exception {
+            Field routingInfo = SQLServerConnection.class.getDeclaredField("routingInfo");
+            routingInfo.setAccessible(true);
+            routingInfo.set(connection, new ServerPortPlaceHolder("routed-server", 1433, null, "mydb", false));
+
+            TDSParser.parse(reader(feature(TDS.TDS_FEATURE_EXT_FEDAUTH, 8, new byte[8], true).array()),
+                    "FeatureExtAckTest");
+        }
+
+        @ParameterizedTest
+        @ValueSource(ints = {0, 3, 4096, 4097})
+        void testTruncatedBodiesAreRejected(int actualLength) {
+            SQLServerException error = assertThrows(SQLServerException.class, () -> TDSParser.parse(
+                    reader(feature(TDS.TDS_FEATURE_EXT_AE, actualLength + 1, aeBody(actualLength), false).array()),
+                    "FeatureExtAckTest"));
+            assertEquals(FEATURE_ACK_INVALID_TDS, error.getMessage());
+        }
+
+        @ParameterizedTest
+        @ValueSource(ints = {128 * 1024 * 1024, Integer.MAX_VALUE})
+        void testLargeDeclaredLengthWithoutBodyIsRejected(int declaredLength) {
+            SQLServerException error = assertThrows(SQLServerException.class, () -> TDSParser.parse(
+                    reader(feature(TDS.TDS_FEATURE_EXT_AE, declaredLength, new byte[0], false).array()),
+                    "FeatureExtAckTest"));
+            assertEquals(FEATURE_ACK_INVALID_TDS, error.getMessage());
+        }
+
+        @ParameterizedTest
+        @ValueSource(ints = {1, 5, 4096, 4097, 12001, 1024 * 1024})
+        void testValidBodiesAcrossPacketsPreserveFollowingFeature(int length) throws SQLServerException {
+            ByteBuffer wire = feature(TDS.TDS_FEATURE_EXT_AE, length, aeBody(length), false);
+            ByteBuffer response = ByteBuffer.allocate(wire.capacity() + 7).order(ByteOrder.LITTLE_ENDIAN);
+            response.put(wire.array()).put(TDS.TDS_FEATURE_EXT_VECTORSUPPORT).putInt(1).put((byte) 1)
+                    .put((byte) TDS.FEATURE_EXT_TERMINATOR);
+
+            TDSParser.parse(reader(response.array()), "FeatureExtAckTest");
+
+            assertEquals(1, connection.getNegotiatedVectorVersion());
+        }
+
+        @ParameterizedTest
+        @ValueSource(ints = {4089, 4090, 4091, 12001})
+        void testSessionRecoveryBodyPreservedAcrossChunksAndPackets(int length) throws SQLServerException {
+            byte[] state = new byte[length];
+            for (int i = 0; i < state.length; i++) {
+                state[i] = (byte) (i * 31 + i / 251);
+            }
+            int stateId = 42;
+            int bodyLength = 6 + state.length;
+            ByteBuffer response = ByteBuffer.allocate(6 + bodyLength + 7).order(ByteOrder.LITTLE_ENDIAN);
+            response.put((byte) TDS.TDS_FEATURE_EXTENSION_ACK).put(TDS.TDS_FEATURE_EXT_SESSIONRECOVERY).putInt(bodyLength)
+                    .put((byte) stateId).put((byte) 0xFF).putInt(state.length).put(state)
+                    .put(TDS.TDS_FEATURE_EXT_VECTORSUPPORT).putInt(1).put((byte) 1).put((byte) TDS.FEATURE_EXT_TERMINATOR);
+            IdleConnectionResiliency recovery = connection.getSessionRecovery();
+            recovery.setSessionStateTable(new SessionStateTable());
+
+            TDSParser.parse(reader(response.array()), "FeatureExtAckTest");
+
+            assertArrayEquals(state, recovery.getSessionStateTable().getSessionStateInitial()[stateId]);
+            assertTrue(recovery.isConnectionRecoveryPossible());
+            assertEquals(1, connection.getNegotiatedVectorVersion());
+        }
+
+        @Test
+        void testMalformedSessionRecoveryLengthsAreRejected() {
+            byte[][] malformed = {
+                    {42},
+                    {42, (byte) 0xFF, 1, 0, 0},
+                    {42, 2, 1},
+                    {42, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, 0x7F},
+                    {42, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF}
+            };
+            connection.getSessionRecovery().setSessionStateTable(new SessionStateTable());
+            for (byte[] body : malformed) {
+                ByteBuffer response = ByteBuffer.allocate(7 + body.length).order(ByteOrder.LITTLE_ENDIAN);
+                response.put((byte) TDS.TDS_FEATURE_EXTENSION_ACK).put(TDS.TDS_FEATURE_EXT_SESSIONRECOVERY)
+                        .putInt(body.length).put(body).put((byte) TDS.FEATURE_EXT_TERMINATOR);
+                SQLServerException error = assertThrows(SQLServerException.class,
+                        () -> TDSParser.parse(reader(response.array()), "FeatureExtAckTest"));
+                assertEquals(FEATURE_ACK_INVALID_TDS, error.getMessage());
+            }
+        }
+
+        @Test
+        void testFixedLengthFeaturesAcceptValidBodies() throws SQLServerException {
+            byte[][] features = {
+                    {TDS.TDS_FEATURE_EXT_DATACLASSIFICATION, 1, 1},
+                    {TDS.TDS_FEATURE_EXT_VECTORSUPPORT, 1},
+                    {TDS.TDS_FEATURE_EXT_JSONSUPPORT, 1},
+                    {TDS.TDS_FEATURE_EXT_ENHANCEDROUTING, 1}
+            };
+            for (byte[] feature : features) {
+                ByteBuffer response = ByteBuffer.allocate(6 + feature.length).order(ByteOrder.LITTLE_ENDIAN);
+                response.put((byte) TDS.TDS_FEATURE_EXTENSION_ACK).put(feature[0]).putInt(feature.length - 1)
+                        .put(feature, 1, feature.length - 1).put((byte) TDS.FEATURE_EXT_TERMINATOR);
+                TDSParser.parse(reader(response.array()), "FeatureExtAckTest");
+            }
+        }
+
+        @Test
+        void testAlwaysEncryptedAcknowledgement() throws SQLServerException {
+            byte[] response = {(byte) TDS.TDS_FEATURE_EXTENSION_ACK, TDS.TDS_FEATURE_EXT_AE, 1, 0, 0, 0,
+                    TDS.COLUMNENCRYPTION_VERSION1, (byte) TDS.FEATURE_EXT_TERMINATOR};
+            TDSParser.parse(reader(response), "FeatureExtAckTest");
+        }
+
+        @ParameterizedTest
+        @ValueSource(ints = {TDS.TDS_FEDAUTH_LIBRARY_SECURITYTOKEN, TDS.TDS_FEDAUTH_LIBRARY_ADAL})
+        void testFederatedAuthenticationAcknowledgement(int libraryType) throws Exception {
+            Field requested = SQLServerConnection.class.getDeclaredField("federatedAuthenticationRequested");
+            requested.setAccessible(true);
+            requested.setBoolean(connection, true);
+            Field data = SQLServerConnection.class.getDeclaredField("fedAuthFeatureExtensionData");
+            data.setAccessible(true);
+            data.set(connection, connection.new FederatedAuthenticationFeatureExtensionData(libraryType, false,
+                    new byte[0]));
+            byte[] response = {(byte) TDS.TDS_FEATURE_EXTENSION_ACK, TDS.TDS_FEATURE_EXT_FEDAUTH, 0, 0, 0, 0,
+                    (byte) TDS.FEATURE_EXT_TERMINATOR};
+            TDSParser.parse(reader(response), "FeatureExtAckTest");
+        }
+
+        @Test
+        void testEmptyBodyStillReachesFeatureValidation() {
+            SQLServerException error = assertThrows(SQLServerException.class, () -> connection.processFeatureExtAck(
+                    reader(feature(TDS.TDS_FEATURE_EXT_UTF8SUPPORT, 0, new byte[0], true).array())));
+            assertEquals(SQLServerException.getErrString("R_unknownUTF8SupportValue"), error.getMessage());
+        }
+
+        @Test
+        void testTerminatorWithoutFeatures() throws SQLServerException {
+            connection.processFeatureExtAck(
+                    reader(new byte[] {(byte) TDS.TDS_FEATURE_EXTENSION_ACK, TDS.FEATURE_EXT_TERMINATOR}));
+        }
+
+        @Test
+        void testOversizedSessionStateTokenIsRejectedBeforeReadingState() throws SQLServerException {
+            enableSessionRecovery();
+            TDSReader reader = invalidTdsReader();
+            when(reader.readUnsignedByte()).thenReturn(TDS.TDS_SESSION_STATE);
+            when(reader.readUnsignedInt()).thenReturn((long) MAX_TOKEN_DATA_LENGTH + 1);
+
+            assertInvalidTds(() -> connection.processSessionState(reader));
+            verify(reader, never()).readInt();
+            verify(reader, never()).readBytes(any(byte[].class), anyInt(), anyInt());
+            assertTrue(connection.getSessionRecovery().getSessionStateTable().isMasterRecoveryDisabled());
+        }
+
+        @ParameterizedTest
+        @ValueSource(longs = {1L, Integer.MAX_VALUE, 0xFFFFFFFFL})
+        void testSessionStateValueLengthIsRejectedBeforeAllocation(long declaredLength) throws SQLServerException {
+            enableSessionRecovery();
+            TDSReader reader = invalidTdsReader();
+            when(reader.readUnsignedByte()).thenReturn(TDS.TDS_SESSION_STATE, 1, 42, 0xFF);
+            when(reader.readUnsignedInt()).thenReturn(11L, declaredLength);
+
+            assertInvalidTds(() -> connection.processSessionState(reader));
+            verify(reader, never()).readBytes(any(byte[].class), anyInt(), anyInt());
+            verify(reader, never()).readSkipBytes(anyInt());
+            SessionStateTable table = connection.getSessionRecovery().getSessionStateTable();
+            assertNull(table.getSessionStateDelta()[42]);
+            assertTrue(table.isMasterRecoveryDisabled());
+        }
+
+        @Test
+        void testTruncatedSessionStateHeaderIsRejectedBeforeReadingLength() throws SQLServerException {
+            enableSessionRecovery();
+            TDSReader reader = invalidTdsReader();
+            // Status, one complete two-byte state, then one trailing StateId byte.
+            when(reader.readUnsignedByte()).thenReturn(TDS.TDS_SESSION_STATE, 1, 42, 2);
+            when(reader.readUnsignedInt()).thenReturn(10L);
+
+            assertInvalidTds(() -> connection.processSessionState(reader));
+            verify(reader, times(4)).readUnsignedByte();
+            assertTrue(connection.getSessionRecovery().getSessionStateTable().isMasterRecoveryDisabled());
+        }
+
+        @Test
+        void testTruncatedSessionStateExtendedLengthIsRejectedBeforeReading() throws SQLServerException {
+            enableSessionRecovery();
+            TDSReader reader = invalidTdsReader();
+            when(reader.readUnsignedByte()).thenReturn(TDS.TDS_SESSION_STATE, 1, 42, 0xFF);
+            when(reader.readUnsignedInt()).thenReturn(7L);
+
+            assertInvalidTds(() -> connection.processSessionState(reader));
+            verify(reader, times(1)).readUnsignedInt();
+            verify(reader, never()).readBytes(any(byte[].class), anyInt(), anyInt());
+            assertTrue(connection.getSessionRecovery().getSessionStateTable().isMasterRecoveryDisabled());
+        }
+
+        @ParameterizedTest
+        @ValueSource(ints = {3, 300})
+        void testValidSessionStateIsParsed(int length) throws SQLServerException {
+            enableSessionRecovery();
+            byte[] state = new byte[length];
+            for (int i = 0; i < state.length; i++) {
+                state[i] = (byte) i;
+            }
+            int lengthFieldSize = length < 0xFF ? 1 : 5;
+            int dataLength = 4 + 1 + 1 + lengthFieldSize + length;
+            ByteBuffer wire = ByteBuffer.allocate(5 + dataLength).order(ByteOrder.LITTLE_ENDIAN);
+            wire.put((byte) TDS.TDS_SESSION_STATE).putInt(dataLength).putInt(0).put((byte) 1).put((byte) 42);
+            if (length < 0xFF) {
+                wire.put((byte) length);
+            } else {
+                wire.put((byte) 0xFF).putInt(length);
+            }
+            wire.put(state);
+
+            connection.processSessionState(reader(wire.array()));
+
+            assertArrayEquals(state, connection.getSessionRecovery().getSessionStateTable().getSessionStateDelta()[42]
+                    .getData());
+        }
+
+        @Test
+        void testOversizedFedAuthInfoTokenIsRejectedBeforeReadingBody() throws SQLServerException {
+            TDSReader reader = invalidTdsReader();
+            when(reader.readUnsignedByte()).thenReturn(TDS.TDS_FEDAUTHINFO);
+            when(reader.readInt()).thenReturn(MAX_TOKEN_DATA_LENGTH + 1);
+
+            assertInvalidTds(() -> connection.processFedAuthInfo(reader, null));
+            verify(reader, times(1)).readInt();
+            verify(reader, never()).readBytes(any(byte[].class), anyInt(), anyInt());
+        }
+
+        @ParameterizedTest
+        @ValueSource(ints = {-1, 3, Integer.MAX_VALUE})
+        void testFedAuthInfoOptionLengthIsRejectedBeforeAllocation(int optionLength) {
+            ByteBuffer wire = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN);
+            wire.put((byte) TDS.TDS_FEDAUTHINFO).putInt(15).putInt(1).put(TDS.FEDAUTH_INFO_ID_SPN)
+                    .putInt(optionLength).putInt(13).put(new byte[2]);
+
+            SQLServerException error = assertThrows(SQLServerException.class,
+                    () -> connection.processFedAuthInfo(reader(wire.array()), null));
+            assertEquals(SQLServerException.getErrString("R_FedAuthInfoFailedToReadData"), error.getMessage());
+            assertNull(error.getCause());
+        }
+
+        private void enableSessionRecovery() {
+            IdleConnectionResiliency recovery = connection.getSessionRecovery();
+            recovery.setSessionStateTable(new SessionStateTable());
+            recovery.setConnectionRecoveryNegotiated(true);
+        }
+
+        private TDSReader invalidTdsReader() throws SQLServerException {
+            TDSReader reader = mock(TDSReader.class);
+            doThrow(new SQLServerException(FEATURE_ACK_INVALID_TDS, null)).when(reader).throwInvalidTDS();
+            return reader;
+        }
+
+        private void assertInvalidTds(org.junit.jupiter.api.function.Executable executable) {
+            SQLServerException error = assertThrows(SQLServerException.class, executable);
+            assertEquals(FEATURE_ACK_INVALID_TDS, error.getMessage());
+        }
+
+        private void assertRejectedBeforeReadingBody(byte featureId, int declaredLength) throws SQLServerException {
+            TDSReader reader = mock(TDSReader.class);
+            when(reader.readUnsignedByte()).thenReturn(TDS.TDS_FEATURE_EXTENSION_ACK, (int) featureId);
+            when(reader.readInt()).thenReturn(declaredLength);
+            doThrow(new SQLServerException(FEATURE_ACK_INVALID_TDS, null)).when(reader).throwInvalidTDS();
+
+            SQLServerException error = assertThrows(SQLServerException.class,
+                    () -> connection.processFeatureExtAck(reader));
+            assertEquals(FEATURE_ACK_INVALID_TDS, error.getMessage());
+            verify(reader, never()).readBytes(any(byte[].class), anyInt(), anyInt());
+        }
+
+        /** Always Encrypted body: a supported version followed by bytes that are ignored without enclave settings. */
+        private byte[] aeBody(int length) {
+            byte[] body = new byte[length];
+            if (length > 0) {
+                body[0] = TDS.COLUMNENCRYPTION_VERSION1;
+            }
+            return body;
+        }
+
+        private ByteBuffer feature(byte featureId, int declaredLength, byte[] body, boolean terminate) {
+            ByteBuffer wire = ByteBuffer.allocate(6 + body.length + (terminate ? 1 : 0)).order(ByteOrder.LITTLE_ENDIAN);
+            wire.put((byte) TDS.TDS_FEATURE_EXTENSION_ACK).put(featureId).putInt(declaredLength).put(body);
+            if (terminate) {
+                wire.put((byte) TDS.FEATURE_EXT_TERMINATOR);
+            }
+            return wire;
+        }
+
+        private TDSReader reader(byte[] wire) {
+            TDSReader reader = new TDSReader(null, connection, command);
+            TDSPacket previous = reader.mark().packet;
+            for (int offset = 0; offset < wire.length; offset += 512) {
+                int length = Math.min(512, wire.length - offset);
+                TDSPacket packet = new TDSPacket(length);
+                System.arraycopy(wire, offset, packet.payload, 0, length);
+                packet.payloadLength = length;
+                previous.next = packet;
+                previous = packet;
+            }
+            return reader;
+        }
     }
 }

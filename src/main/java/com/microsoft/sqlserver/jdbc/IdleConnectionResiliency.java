@@ -89,21 +89,34 @@ class IdleConnectionResiliency {
         this.unprocessedResponseCount.set(0);
     }
 
-    void parseInitialSessionStateData(byte[] data, byte[][] sessionStateInitial) {
+    void parseInitialSessionStateData(byte[] data, byte[][] sessionStateInitial) throws SQLServerException {
         int bytesRead = 0;
 
-        // Contains StateId, StateLen, StateValue
+        // The outer FEATUREEXTACK length check does not validate each StateId, StateLen, StateValue record.
         while (bytesRead < data.length) {
+            if (data.length - bytesRead < 2) {
+                connection.throwInvalidTDS();
+            }
             short sessionStateId = (short) (data[bytesRead] & 0xFF);
             bytesRead++;
             int sessionStateLength;
             int byteLength = data[bytesRead] & 0xFF;
             bytesRead++;
             if (byteLength == 0xFF) {
-                sessionStateLength = (int) (Util.readInt(data, bytesRead) & 0xFFFFFFFFL);
+                if (data.length - bytesRead < 4) {
+                    connection.throwInvalidTDS();
+                }
+                long declaredLength = Util.readInt(data, bytesRead) & 0xFFFFFFFFL;
                 bytesRead += 4;
+                if (declaredLength > data.length - bytesRead) {
+                    connection.throwInvalidTDS();
+                }
+                sessionStateLength = (int) declaredLength;
             } else {
                 sessionStateLength = byteLength;
+            }
+            if (sessionStateLength > data.length - bytesRead) {
+                connection.throwInvalidTDS();
             }
             sessionStateInitial[sessionStateId] = new byte[sessionStateLength];
             System.arraycopy(data, bytesRead, sessionStateInitial[sessionStateId], 0, sessionStateLength);
