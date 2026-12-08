@@ -6,7 +6,6 @@
 package com.microsoft.sqlserver.jdbc;
 
 import java.lang.Thread.State;
-import java.util.Arrays;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Level;
@@ -257,7 +256,6 @@ class SessionStateTable {
     private boolean masterRecoveryDisabled;
     private byte[][] sessionStateInitial;
     private SessionStateValue[] sessionStateDelta;
-    private SessionStateValue[] configuredIsolationState;
     private AtomicInteger unRecoverableSessionStateCount = new AtomicInteger(0);
     private String originalCatalog;
     private String originalLanguage;
@@ -316,41 +314,12 @@ class SessionStateTable {
     int getDeltaLength() {
         int length = 0;
         for (int i = 0; i < SESSION_STATE_ID_MAX; i++) {
-            SessionStateValue value = getSessionStateForRecovery(i);
-            if (value != null && value.getData() != null) {
-                length += (1/* state id */ + (value.getDataLength() < 0xFF ? 1 : 5)/* Data length */
-                        + value.getDataLength());
+            if (sessionStateDelta[i] != null && sessionStateDelta[i].getData() != null) {
+                length += (1/* state id */ + (sessionStateDelta[i].getDataLength() < 0xFF ? 1 : 5)/* Data length */
+                        + sessionStateDelta[i].getDataLength());
             }
         }
         return length;
-    }
-
-    int[] getConfiguredIsolationSequenceNumbers() {
-        return null == configuredIsolationState ? Arrays.stream(sessionStateDelta)
-                .mapToInt(value -> null == value ? -1 : value.getSequenceNumber()).toArray() : null;
-    }
-
-    void captureConfiguredIsolationState(int[] sequences) {
-        // Cache only opaque, recoverable updates emitted by the initial configured isolation SET.
-        // The server's initial state and the parser's sequence/recoverability bookkeeping stay untouched.
-        configuredIsolationState = new SessionStateValue[SESSION_STATE_ID_MAX];
-        for (int i = 0; i < sequences.length; i++) {
-            SessionStateValue value = sessionStateDelta[i];
-            if (null != value && null != value.getData() && value.getDataLength() > 0 && value.isRecoverable()
-                    && value.getSequenceNumber() != sequences[i]) {
-                SessionStateValue copy = new SessionStateValue();
-                copy.setData(Arrays.copyOf(value.getData(), value.getDataLength()));
-                copy.setDataLengh(value.getDataLength());
-                copy.setRecoverable(true);
-                configuredIsolationState[i] = copy;
-            }
-        }
-    }
-
-    SessionStateValue getSessionStateForRecovery(int id) {
-        SessionStateValue value = sessionStateDelta[id];
-        return (null == value || null == value.getData())
-                && null != configuredIsolationState ? configuredIsolationState[id] : value;
     }
 
     boolean isSessionRecoverable() {

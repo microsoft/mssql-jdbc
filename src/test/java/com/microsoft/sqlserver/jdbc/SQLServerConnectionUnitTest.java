@@ -18,10 +18,10 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
-import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -51,6 +51,7 @@ import java.util.logging.Logger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 
 import com.azure.core.credential.AccessToken;
 import com.azure.core.credential.TokenRequestContext;
@@ -77,6 +78,32 @@ public class SQLServerConnectionUnitTest {
     Logger mockLogger;
 
     @Test
+    public void testPooledIsolationResetBeforeConfiguredDefault() throws Exception {
+        for (String defaultIsolation : new String[] {null, "", "READ_COMMITTED", "SERIALIZABLE"}) {
+            SQLServerConnection connection = spy(new SQLServerConnection("pooled isolation reset test"));
+            connection.activeConnectionProperties = new Properties();
+            if (null != defaultIsolation) {
+                connection.activeConnectionProperties.setProperty("defaultTransactionIsolation", defaultIsolation);
+            }
+            TDSChannel channel = mock(TDSChannel.class);
+            Field channelField = SQLServerConnection.class.getDeclaredField("tdsChannel");
+            channelField.setAccessible(true);
+            channelField.set(connection, channel);
+            doNothing().when(connection).setTransactionIsolation(anyInt());
+
+            connection.resetPooledConnection();
+
+            InOrder order = inOrder(channel, connection);
+            order.verify(channel).resetPooledConnection();
+            order.verify(connection, times("READ_COMMITTED".equals(defaultIsolation) ? 2 : 1))
+                    .setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+            if ("SERIALIZABLE".equals(defaultIsolation)) {
+                order.verify(connection).setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
+            }
+        }
+    }
+
+    @Test
     public void testRoutingResetPreservesIsolationDuringRecovery() throws Exception {
         SQLServerConnection connection = new SQLServerConnection("routed recovery test");
         IdleConnectionResiliency recovery = mock(IdleConnectionResiliency.class);
@@ -99,55 +126,18 @@ public class SQLServerConnectionUnitTest {
     }
 
     @Test
-    public void testConfiguredIsolationSurvivesRecoveryStateReset() throws Exception {
-        SQLServerConnection connection = spy(new SQLServerConnection("configured isolation state test"));
+    public void testPooledIsolationResetFailureIsPropagated() throws Exception {
+        SQLServerConnection connection = spy(new SQLServerConnection("pooled isolation reset failure test"));
         connection.activeConnectionProperties = new Properties();
         connection.activeConnectionProperties.setProperty("defaultTransactionIsolation", "SERIALIZABLE");
-        SessionStateTable table = new SessionStateTable();
-        connection.getSessionRecovery().setSessionStateTable(table);
+        Field channelField = SQLServerConnection.class.getDeclaredField("tdsChannel");
+        channelField.setAccessible(true);
+        channelField.set(connection, mock(TDSChannel.class));
+        SQLServerException failure = new SQLServerException("reset failed", null);
+        doThrow(failure).when(connection).setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
 
-        SessionStateValue unrelated = new SessionStateValue();
-        unrelated.setData(new byte[] {9});
-        unrelated.setDataLengh(1);
-        unrelated.setSequenceNumber(1);
-        unrelated.setRecoverable(true);
-        table.getSessionStateDelta()[10] = unrelated;
-        SessionStateValue isolation = new SessionStateValue();
-        isolation.setData(new byte[] {1, 0, 0});
-        isolation.setDataLengh(1);
-        isolation.setSequenceNumber(1);
-        isolation.setRecoverable(true);
-        table.getSessionStateDelta()[11] = isolation;
-        table.getSessionStateInitial()[11] = new byte[] {0};
-        doAnswer(invocation -> {
-            isolation.getData()[0] = 2;
-            isolation.setSequenceNumber(2);
-            SessionStateValue unrecoverable = new SessionStateValue();
-            unrecoverable.setData(new byte[] {5});
-            unrecoverable.setDataLengh(1);
-            unrecoverable.setSequenceNumber(2);
-            table.getSessionStateDelta()[12] = unrecoverable;
-            return null;
-        }).when(connection).setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
-        Method setSessionProperties = SQLServerConnection.class.getDeclaredMethod("setSessionProperties");
-        setSessionProperties.setAccessible(true);
-        setSessionProperties.invoke(connection);
-
-        table.reset();
-        isolation.getData()[0] = 3;
-        assertEquals(3, table.getDeltaLength(),
-                "Only the configured isolation state must remain available for recovery after reset");
-        assertArrayEquals(new byte[] {0}, table.getSessionStateInitial()[11],
-                "The server's initial recovery state must not be changed");
-        assertNull(table.getSessionStateInitial()[10], "Unrelated session changes must not enter the initial state");
-        assertNull(table.getSessionStateDelta()[11], "Pool reset must continue clearing the current-state delta");
-        assertNull(table.getSessionStateForRecovery(10), "Unrelated session changes must not survive reset");
-        assertNull(table.getSessionStateForRecovery(12), "Unrecoverable state must not be cached");
-        assertArrayEquals(new byte[] {2}, table.getSessionStateForRecovery(11).getData(),
-                "The fallback must copy the server value, not share its mutable buffer");
-        table.getSessionStateDelta()[11] = isolation;
-        assertSame(isolation, table.getSessionStateForRecovery(11),
-                "New server state, including raw SQL changes, must override the configured fallback");
+        assertSame(failure, assertThrows(SQLServerException.class, connection::resetPooledConnection));
+        verify(connection, never()).setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
     }
 
     @Test

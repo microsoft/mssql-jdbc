@@ -2351,7 +2351,10 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
             bulkCopyOperationCache.clear();
         }
 
-        setSessionProperties();        
+        // Establish a known server baseline before applying defaults, even when isolation survived the pool reset.
+        // A later isolation change then produces fresh recovery state instead of becoming an untracked no-op.
+        setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+        setSessionProperties();
     }
 
     /**
@@ -3982,12 +3985,7 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
                         "{0} Setting transaction isolation level from connection property: {1} ({2})",
                         new Object[] {toString(), defaultTxnIsolationValue, levelNum});
             }
-            SessionStateTable stateTable = sessionRecovery.getSessionStateTable();
-            int[] sequences = null == stateTable ? null : stateTable.getConfiguredIsolationSequenceNumbers();
             setTransactionIsolation(levelNum);
-            if (null != sequences) {
-                stateTable.captureConfiguredIsolationState(sequences);
-            }
         }
     }
 
@@ -6399,15 +6397,15 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
 
                 // Delta session state
                 for (int i = 0; i < SessionStateTable.SESSION_STATE_ID_MAX; i++) {
-                    SessionStateValue value = ssTable.getSessionStateForRecovery(i);
-                    if (value != null && value.getData() != null) {
+                    if (ssTable.getSessionStateDelta()[i] != null
+                            && ssTable.getSessionStateDelta()[i].getData() != null) {
                         tdsWriter.writeByte((byte) i); // state id
-                        if (value.getDataLength() >= 0xFF) {
+                        if (ssTable.getSessionStateDelta()[i].getDataLength() >= 0xFF) {
                             tdsWriter.writeByte((byte) 0xFF);
-                            tdsWriter.writeShort((short) value.getDataLength());
+                            tdsWriter.writeShort((short) ssTable.getSessionStateDelta()[i].getDataLength());
                         } else
-                            tdsWriter.writeByte((byte) value.getDataLength());
-                        tdsWriter.writeBytes(value.getData()); // state value
+                            tdsWriter.writeByte((byte) (ssTable.getSessionStateDelta()[i].getDataLength()));
+                        tdsWriter.writeBytes(ssTable.getSessionStateDelta()[i].getData()); // state value
                     }
                 }
             }
@@ -6651,7 +6649,9 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
                 setLanguageName(tdsReader.readUnicodeString(tdsReader.readUnsignedByte()));
                 break;
             case ENVCHANGE_RESET_COMPLETE:
-                sessionRecovery.getSessionStateTable().reset();
+                if (null != sessionRecovery.getSessionStateTable()) {
+                    sessionRecovery.getSessionStateTable().reset();
+                }
                 break;
             // Skip unsupported, ENVCHANGES
             case ENVCHANGE_CHARSET:

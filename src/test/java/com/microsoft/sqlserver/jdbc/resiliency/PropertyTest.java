@@ -23,6 +23,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import com.microsoft.sqlserver.jdbc.ISQLServerConnection;
@@ -40,6 +41,48 @@ public class PropertyTest extends AbstractTest {
     @BeforeAll
     public static void setupTests() throws Exception {
         setConnection();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0,false", "0,true", "1,false", "1,true"})
+    public void testPooledIsolationResetWithoutConfiguredDefault(int retryCount, boolean useSql) throws SQLException {
+        SQLServerConnectionPoolDataSource dataSource = new SQLServerConnectionPoolDataSource();
+        String url = TestUtils.removeProperty(connectionString, "defaultTransactionIsolation");
+        url = TestUtils.addOrOverrideProperty(url, "connectRetryCount", Integer.toString(retryCount));
+        dataSource.setURL(TestUtils.addOrOverrideProperty(url, "connectRetryInterval", "1"));
+        PooledConnection pooled = dataSource.getPooledConnection();
+        try {
+            for (int borrower = 0; borrower < 3; borrower++) {
+                try (Connection connection = pooled.getConnection()) {
+                    assertEquals(Connection.TRANSACTION_READ_COMMITTED, connection.getTransactionIsolation());
+                    assertEquals("read committed", ResiliencyUtils.getUserOptions(connection).get("isolation level"),
+                            "A new borrower must not inherit the previous borrower's isolation");
+                    if (useSql) {
+                        try (Statement statement = connection.createStatement()) {
+                            statement.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE");
+                        }
+                    } else {
+                        connection.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
+                    }
+                    assertEquals("serializable", ResiliencyUtils.getUserOptions(connection).get("isolation level"));
+                    if (retryCount > 0 && borrower > 0) {
+                        for (int attempt = 0; attempt < 2; attempt++) {
+                            UUID connectionId = ((ISQLServerConnection) connection).getClientConnectionId();
+                            ResiliencyUtils.minimizeIdleNetworkTracker(connection);
+                            ResiliencyUtils.killConnection(connection, connectionString, 0);
+                            assertEquals("serializable",
+                                    ResiliencyUtils.getUserOptions(connection).get("isolation level"));
+                            assertNotEquals(connectionId, ((ISQLServerConnection) connection).getClientConnectionId());
+                            if (!useSql) {
+                                assertEquals(Connection.TRANSACTION_SERIALIZABLE, connection.getTransactionIsolation());
+                            }
+                        }
+                    }
+                }
+            }
+        } finally {
+            pooled.close();
+        }
     }
 
     @ParameterizedTest

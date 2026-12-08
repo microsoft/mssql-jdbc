@@ -1629,8 +1629,8 @@ public interface ISQLServerDataSource extends javax.sql.CommonDataSource {
 
     /**
      * Sets the default transaction isolation level applied when the connection is established or checked out of a
-     * connection pool. Idle connection recovery preserves the active session's isolation level instead of reapplying
-     * this default.
+     * connection pool. When this property is not set, pooled checkout uses {@link java.sql.Connection#TRANSACTION_READ_COMMITTED}.
+     * Idle connection recovery preserves the active session's isolation level instead of reapplying this default.
      * 
      * @param level
      *        A String that contains the transaction isolation level (e.g. "READ_COMMITTED").
