@@ -42,12 +42,6 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/)
 
 ### Fixed
 
-- **Fix Always Encrypted Value Normalization** [#3104](https://github.com/microsoft/mssql-jdbc/issues/3104)
-  - **What was fixed**: Sized non-Unicode string parameters in encoded bytes, used the database/RPC collation instead of the JVM default charset, normalized decimal/numeric plaintext to 17 bytes, and handled temporal midnight overflow before normalizing to scale 7.
-  - **Who benefits**: Applications using Always Encrypted with UTF-8 or DBCS text, non-ASCII `char`/`varchar`, decimal/numeric values, or rounded `datetime2`/`datetimeoffset` values.
-  - **Impact**: Prevents ciphertext truncation and text corruption and restores canonical deterministic encryption. Correctly truncates rounded temporal values at the maximum supported date/time.
-  - **Application action required**: Existing rows are not rewritten. Re-encrypt readable values written using the old noncanonical representation before relying on deterministic equality with newly written values. Truncated ciphertext or text already lost to charset conversion must be restored from an authoritative source.
-
 - **Fix Stored-Procedure Routing and Typed Values in Direct Execution** [#3083](https://github.com/microsoft/mssql-jdbc/pull/3083)
   - **What was fixed**: Routed stored-procedure calls through typed RPC execution and corrected direct literal handling for numeric targets, temporal values and Calendar time zones, national character types, negative values, adjacent keywords, unset parameters, and generated keys.
   - **Who benefits**: Applications using `prepareMethod=none`, or `scopeTempTablesToConnection` when it selects direct execution.
