@@ -365,6 +365,64 @@ public class BasicConnectionTest extends AbstractTest {
     }
 
     @Test
+    public void testPooledConnectionResetBeforeReconnect() throws SQLException {
+        SQLServerConnectionPoolDataSource mds = new SQLServerConnectionPoolDataSource();
+        mds.setURL(connectionString);
+        PooledConnection pooledConnection = mds.getPooledConnection();
+        try {
+            int sessionId;
+            int initialLockTimeout;
+            try (Connection first = pooledConnection.getConnection(); Statement statement = first.createStatement()) {
+                try (ResultSet resultSet = statement.executeQuery("SELECT @@SPID, @@LOCK_TIMEOUT")) {
+                    assertTrue(resultSet.next());
+                    sessionId = resultSet.getInt(1);
+                    initialLockTimeout = resultSet.getInt(2);
+                }
+                int changedLockTimeout = initialLockTimeout == 1234 ? 5678 : 1234;
+                statement.execute("SET LOCK_TIMEOUT " + changedLockTimeout);
+            }
+
+            try (Connection second = pooledConnection.getConnection();
+                    Statement statement = second.createStatement()) {
+                ResiliencyUtils.minimizeIdleNetworkTracker(second);
+                ResiliencyUtils.killConnection(sessionId, connectionString, second, 0);
+                try (ResultSet resultSet = statement.executeQuery("SELECT @@LOCK_TIMEOUT")) {
+                    assertTrue(resultSet.next());
+                    assertEquals(initialLockTimeout, resultSet.getInt(1));
+                }
+            }
+        } finally {
+            pooledConnection.close();
+        }
+    }
+
+    /** Verifies pooled connection reuse works when connection retries are disabled or enabled. */
+    @ParameterizedTest(name = "connectRetryCount={0}")
+    @ValueSource(ints = {0, 1})
+    public void testPooledConnectionResetWithConnectRetryCount(int connectRetryCount) throws SQLException {
+        SQLServerConnectionPoolDataSource dataSource = new SQLServerConnectionPoolDataSource();
+        dataSource.setURL(connectionString);
+        dataSource.setConnectRetryCount(connectRetryCount);
+        PooledConnection pooledConnection = dataSource.getPooledConnection();
+        try {
+            try (Connection first = pooledConnection.getConnection()) {
+                // Closing an unused handle still requires the next handle's first request to reset the session.
+            }
+
+            for (int reuse = 0; reuse < 2; reuse++) {
+                try (Connection connection = pooledConnection.getConnection();
+                        Statement statement = connection.createStatement();
+                        ResultSet resultSet = statement.executeQuery("SELECT 1")) {
+                    assertTrue(resultSet.next());
+                    assertEquals(1, resultSet.getInt(1));
+                }
+            }
+        } finally {
+            pooledConnection.close();
+        }
+    }
+
+    @Test
     @Tag(Constants.xAzureSQLDB) // Switching databases is not supported against Azure, skip/
     public void testPooledConnectionDB() throws SQLException {
         SQLServerConnectionPoolDataSource mds = new SQLServerConnectionPoolDataSource();
