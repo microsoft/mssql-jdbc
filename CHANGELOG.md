@@ -25,6 +25,16 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/)
   - **Who benefits**: Applications collecting detailed driver packet traces during Microsoft Entra authentication.
   - **Impact**: Token bytes are replaced with diagnostic placeholders; bytes transmitted to SQL Server and authentication behavior are unchanged.
 
+- **Enhance DataSource Diagnostic Value Filtering** [#3125](https://github.com/microsoft/mssql-jdbc/pull/3125)
+  - **What was changed**: Applied shared, case-insensitive credential filtering to DataSource property tracing and JDBC URL parsing, and retained method-only tracing for complete URLs and JNDI References across ordinary, pooled, and XA DataSources.
+  - **Who benefits**: Applications collecting detailed driver diagnostics, including those using credential-bearing connection properties.
+  - **Impact**: Credential values are omitted from diagnostic records while ordinary properties remain traceable. Stored properties, returned URLs, JNDI reconstruction, connection behavior, and driver-only use without the JNDI module are unchanged.
+
+- **Strengthen Feature Acknowledgement and Session State Validation** [#3129](https://github.com/microsoft/mssql-jdbc/pull/3129)
+  - **What was changed**: Validated server-provided feature acknowledgement lengths and feature-specific payload limits before allocation or reading, and checked session state headers, extended lengths, and payload boundaries before copying.
+  - **Who benefits**: Applications establishing connections or using idle connection resiliency.
+  - **Impact**: Malformed responses are rejected through the existing invalid-TDS error handling; routing acknowledgement behavior is preserved.
+
 - **Avoid Unused Prepared-Handle Cache Keys When Statement Pooling Is Disabled** [#3121](https://github.com/microsoft/mssql-jdbc/pull/3121)
   - **What was changed**: Skipped prepared-handle cache-key allocation and hash calculation for cache lookup and registration when statement pooling is disabled.
   - **Who benefits**: Applications using prepared statements without statement pooling.
