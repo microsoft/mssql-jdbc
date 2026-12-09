@@ -10,7 +10,9 @@ import static java.nio.charset.StandardCharsets.UTF_16LE;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.math.BigDecimal;
+import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URL;
@@ -25,6 +27,7 @@ import java.security.cert.X509Certificate;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.text.MessageFormat;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -335,9 +338,8 @@ class AASAttestationResponse extends BaseAttestationResponse {
                 String wellKnownUrlJson = Util.convertInputStreamToString(con.getInputStream());
                 JsonObject attestationJson = JsonParser.parseString(wellKnownUrlJson).getAsJsonObject();
                 // Get our Keys
-                URL jwksUrl = new URL(attestationJson.get("jwks_uri").getAsString());
-                URLConnection jwksCon = jwksUrl.openConnection();
-                String jwksUrlJson = Util.convertInputStreamToString(jwksCon.getInputStream());
+                URL jwksUrl = getTrustedJwksUrl(attestationJson.get("jwks_uri"), attestationUrl);
+                String jwksUrlJson = readJwks(jwksUrl);
                 JsonObject jwksJson = JsonParser.parseString(jwksUrlJson).getAsJsonObject();
                 keys = jwksJson.get("keys").getAsJsonArray();
                 certificateCache.put(attestationUrl, new JWTCertificateEntry(keys));
@@ -414,21 +416,62 @@ class AASAttestationResponse extends BaseAttestationResponse {
         try {
             URI issuerUri = new URI(issuer);
             URI configuredUri = new URI(attestationUrl);
-            if (!isValidHttpsAuthority(issuerUri) || !isValidHttpsAuthority(configuredUri)
-                    || null != issuerUri.getQuery() || null != issuerUri.getFragment()
+            if (null != issuerUri.getQuery() || null != issuerUri.getFragment()
                     || (null != issuerUri.getPath() && !issuerUri.getPath().isEmpty())) {
                 return false;
             }
 
-            return issuerUri.getHost().equalsIgnoreCase(configuredUri.getHost())
-                    && effectivePort(issuerUri) == effectivePort(configuredUri);
+            return hasSameHttpsAuthority(issuerUri, configuredUri);
         } catch (URISyntaxException e) {
             return false;
         }
     }
 
+    private static boolean hasSameHttpsAuthority(URI first, URI second) {
+        return isValidHttpsAuthority(first) && isValidHttpsAuthority(second)
+                && first.getHost().equalsIgnoreCase(second.getHost()) && effectivePort(first) == effectivePort(second);
+    }
+
     private static boolean isValidHttpsAuthority(URI uri) {
         return "https".equalsIgnoreCase(uri.getScheme()) && null != uri.getHost() && null == uri.getUserInfo();
+    }
+
+    /**
+     * Accepts the discovery document's signing key URL only if it is HTTPS on the configured attestation authority.
+     */
+    static URL getTrustedJwksUrl(JsonElement jwksUri, String attestationUrl) throws SQLServerException {
+        if (null != jwksUri && jwksUri.isJsonPrimitive() && jwksUri.getAsJsonPrimitive().isString()) {
+            try {
+                URI jwksLocation = new URI(jwksUri.getAsString());
+                URI configuredUri = new URI(attestationUrl);
+                if (hasSameHttpsAuthority(jwksLocation, configuredUri)) {
+                    return jwksLocation.toURL();
+                }
+            } catch (URISyntaxException | IllegalArgumentException | IOException e) {
+                // Rejected below.
+            }
+        }
+        throw new SQLServerException(SQLServerResource.getResource("R_AasJwksUriError"), null);
+    }
+
+    /**
+     * Reads the signing keys without following redirects, which could leave the configured attestation authority.
+     */
+    static String readJwks(URL jwksUrl) throws IOException {
+        URLConnection connection = jwksUrl.openConnection();
+        if (!(connection instanceof HttpURLConnection)) {
+            throw new IOException(SQLServerResource.getResource("R_AasJwksUriError"));
+        }
+        HttpURLConnection httpConnection = (HttpURLConnection) connection;
+        httpConnection.setInstanceFollowRedirects(false);
+        int responseCode = httpConnection.getResponseCode();
+        if (HttpURLConnection.HTTP_OK != responseCode) {
+            MessageFormat form = new MessageFormat(SQLServerResource.getResource("R_AasJwksResponseError"));
+            throw new IOException(form.format(new Object[] {responseCode}));
+        }
+        try (InputStream in = httpConnection.getInputStream()) {
+            return Util.convertInputStreamToString(in);
+        }
     }
 
     private static int effectivePort(URI uri) {
