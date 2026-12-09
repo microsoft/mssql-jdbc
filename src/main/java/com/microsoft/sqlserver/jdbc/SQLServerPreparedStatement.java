@@ -170,6 +170,9 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
         if (telemetryBulkCopy) {
             return "bulk_copy";
         }
+        if (expectCursorOutParams) {
+            return expectPrepStmtHandle ? "cursor_prepexec" : "cursor_execute";
+        }
         if (activity == PerformanceActivity.STATEMENT_PREPARE) {
             return "sp_prepare";
         }
@@ -600,8 +603,8 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
             // params is set to null during closeInternal(). Treat this as a closed statement even if a concurrent close
             // is racing and the closed flag has not been observed yet.
             connection.checkClosed();
-            SQLServerException.makeFromDriverError(connection, this,
-                    SQLServerException.getErrString("R_statementIsClosed"), null, false);
+                SQLServerException.makeFromDriverErrorWithResourceKey(connection, this,
+                    SQLServerException.getErrString("R_statementIsClosed"), null, false, "R_statementIsClosed");
             return "";
         }
 
@@ -627,7 +630,8 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
             if (null == typeDefinition) {
                 MessageFormat form = new MessageFormat(SQLServerException.getErrString("R_valueNotSetForParameter"));
                 Object[] msgArgs = {i + 1};
-                SQLServerException.makeFromDriverError(connection, this, form.format(msgArgs), null, false);
+                SQLServerException.makeFromDriverErrorWithResourceKey(connection, this, form.format(msgArgs), null,
+                    false, "R_valueNotSetForParameter");
             }
             typeDefinitions[i] = typeDefinition;
             stringLen += typeDefinition.length();
@@ -707,8 +711,9 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
 
                 // this shouldn't happen, caller probably meant to call executeLargeUpdate
                 if (updateCount < Integer.MIN_VALUE || updateCount > Integer.MAX_VALUE)
-                    SQLServerException.makeFromDriverError(connection, this,
-                            SQLServerException.getErrString("R_updateCountOutofRange"), null, true);
+                    SQLServerException.makeFromDriverErrorWithResourceKey(connection, this,
+                        SQLServerException.getErrString("R_updateCountOutofRange"), null, true,
+                        "R_updateCountOutofRange");
 
                 if (loggerExternal.isLoggable(Level.FINER)) {
                     loggerExternal.exiting(getClassNameLogging(), "executeUpdate", updateCount);
@@ -877,6 +882,9 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
                         startFirstPacketToFirstResponseTracking();
                         try {
                             ensureExecuteResultsReader(command.startResponse(getIsResponseBufferingAdaptive()));
+                        } catch (SQLServerException e) {
+                            recordFirstResponseFailure(e);
+                            throw e;
                         } finally {
                             endFirstPacketToFirstResponseTracking();
                         }
@@ -889,6 +897,7 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
                     }
                 }
             } catch (SQLException e) {
+                recordRequestBuildFailure(e);
                 if (connection.isAEv2() && (e.getErrorCode() == SQLServerException.INVAID_ENCLAVE_SESSION_HANDLE_ERROR)) {
                     //If the exception received is as below then just invalidate the cache 
                     //code = '33195', SQL state = 'S0001': Internal enclave error. Enclave was provided with an invalid session handle. For more information, contact Customer Support Services..
@@ -918,11 +927,12 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
         }
 
         if (EXECUTE_QUERY == executeMethod && null == resultSet) {
-            SQLServerException.makeFromDriverError(connection, this, SQLServerException.getErrString("R_noResultset"),
-                    null, true);
+            SQLServerException.makeFromDriverErrorWithResourceKey(connection, this,
+                SQLServerException.getErrString("R_noResultset"), null, true, "R_noResultset");
         } else if ((EXECUTE_UPDATE == executeMethod) && (null != resultSet) && !bRequestedGeneratedKeys) {
-            SQLServerException.makeFromDriverError(connection, this,
-                    SQLServerException.getErrString("R_resultsetGeneratedForUpdate"), null, false);
+            SQLServerException.makeFromDriverErrorWithResourceKey(connection, this,
+                SQLServerException.getErrString("R_resultsetGeneratedForUpdate"), null, false,
+                "R_resultsetGeneratedForUpdate");
         }
     }
 
@@ -1541,7 +1551,15 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
                 PerformanceActivity.STATEMENT_PREPARE)) {
 
             try {
-                ensureExecuteResultsReader(command.startResponse(getIsResponseBufferingAdaptive()));
+                startFirstPacketToFirstResponseTracking();
+                try {
+                    ensureExecuteResultsReader(command.startResponse(getIsResponseBufferingAdaptive()));
+                } catch (SQLServerException e) {
+                    recordFirstResponseFailure(e);
+                    throw e;
+                } finally {
+                    endFirstPacketToFirstResponseTracking();
+                }
                 command.processResponse(resultsReader());
             } catch (SQLServerException e) {
                 prepareScope.setException(e);
@@ -3565,14 +3583,9 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
 
         TDSWriter tdsWriter = null;
         
-        // Performance tracking: track statement execution time for the entire batch
-        try (PerformanceLog.Scope executeScope = PerformanceLog.createScope(
-                PerformanceLog.perfLoggerStatement,
-                connection,
-                getStatementID(),
-                this,
-                userSQL,
-                PerformanceActivity.STATEMENT_EXECUTE)) {
+        // A server call belongs to one actual attempt, not to the entire retried batch.
+        PerformanceLog.Scope executeScope = null;
+        try {
             try {
                 while (numBatchesExecuted < numBatches) {
                     // Fill in the parameter values for this batch
@@ -3678,10 +3691,19 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
                                 // End request build time tracking
                                 endCreationToFirstPacketTracking();
 
+                                if (executeScope != null) {
+                                    executeScope.close();
+                                }
+                                executeScope = PerformanceLog.createScope(PerformanceLog.perfLoggerStatement,
+                                        connection, getStatementID(), this, userSQL, PerformanceActivity.STATEMENT_EXECUTE);
+
                                 // Track server roundtrip time
                                 startFirstPacketToFirstResponseTracking();
                                 try {
                                     ensureExecuteResultsReader(batchCommand.startResponse(getIsResponseBufferingAdaptive()));
+                                } catch (SQLServerException e) {
+                                    recordFirstResponseFailure(e);
+                                    throw e;
                                 } finally {
                                     endFirstPacketToFirstResponseTracking();
                                 }
@@ -3718,6 +3740,9 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
                                             try {
                                                 ensureExecuteResultsReader(
                                                         batchCommand.startResponse(getIsResponseBufferingAdaptive()));
+                                            } catch (SQLServerException e) {
+                                                recordFirstResponseFailure(e);
+                                                throw e;
                                             } finally {
                                                 endFirstPacketToFirstResponseTracking();
                                             }
@@ -3736,6 +3761,7 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
                                                     false);
                                         }
                                     } catch (SQLServerException e) {
+                                        executeScope.setException(e);
                                         // If the failure was severe enough to close the connection or roll back a
                                         // manual transaction, then propagate the error up as a SQLServerException
                                         // now, rather than continue with the batch.
@@ -3744,6 +3770,10 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
 
                                         // Retry if invalid handle exception.
                                         if (retryBasedOnFailedReuseOfCachedHandle(e, attempt, needsPrepare, true)) {
+                                            executeScope.close();
+                                            executeScope = null;
+                                            PerformanceLog.retryStatementAttempt(this, e, "invalid_handle_retry", userSQL);
+                                            startCreationToFirstPacketTracking();
                                             // reset number of batches prepare
                                             numBatchesPrepared = numBatchesExecuted;
                                             retry = true;
@@ -3781,6 +3811,10 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
                                 assert numBatchesExecuted == numBatchesPrepared;
                             }
                         } catch (SQLException e) {
+                            recordRequestBuildFailure(e);
+                            if (executeScope != null) {
+                                executeScope.setException(e);
+                            }
                             if (connection.isAEv2() && (e.getErrorCode() == SQLServerException.INVAID_ENCLAVE_SESSION_HANDLE_ERROR)) {
                                 //If the exception received is as below then just invalidate the cache 
                                 //code = '33195', SQL state = 'S0001': Internal enclave error. Enclave was provided with an invalid session handle. For more information, contact Customer Support Services..
@@ -3790,6 +3824,13 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
                             if (retryBasedOnFailedReuseOfCachedHandle(e, attempt, needsPrepare, true)
                                     && connection.isStatementPoolingEnabled()) {
                                 // Reset number of batches prepared.
+                                if (executeScope != null) {
+                                    executeScope.close();
+                                    executeScope = null;
+                                }
+                                endCreationToFirstPacketTracking();
+                                PerformanceLog.retryStatementAttempt(this, e, "invalid_handle_retry", userSQL);
+                                startCreationToFirstPacketTracking();
                                 numBatchesPrepared = numBatchesExecuted;
                                 continue;
                             } else if (null != batchCommand.batchException) {
@@ -3805,8 +3846,14 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
                     }
                 }
             } catch (SQLServerException e) {
-                executeScope.setException(e);
+                if (executeScope != null) {
+                    executeScope.setException(e);
+                }
                 throw e;
+            }
+        } finally {
+            if (executeScope != null) {
+                executeScope.close();
             }
         }
     }
@@ -3866,6 +3913,9 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
                     startFirstPacketToFirstResponseTracking();
                     try {
                         ensureExecuteResultsReader(batchCommand.startResponse(getIsResponseBufferingAdaptive()));
+                    } catch (SQLServerException e) {
+                        recordFirstResponseFailure(e);
+                        throw e;
                     } finally {
                         endFirstPacketToFirstResponseTracking();
                     }

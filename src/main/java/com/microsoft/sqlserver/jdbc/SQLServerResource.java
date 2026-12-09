@@ -601,6 +601,7 @@ public final class SQLServerResource extends ListResourceBundle {
         {"R_float16VectorNotSupported", "FLOAT16 vector type is not supported by the server. The server only supports FLOAT32 vectors (vector version 1)."},
         {"R_severeError", "A severe error occurred on the current command.  The results, if any, should be discarded."},
         {"R_otelSpanAttributeFiltersPropertyDescription", "Comma-separated span predicates, for example {mssql.driver.connection.open:duration>0.25,mssql.driver.statement.execute:duration>1}. Unscoped predicates AND on root; exact-name scoped groups AND on the same END span and OR within the root operation kind. Other kinds are ignored; missing candidates do not match. Matching preserves the complete valid tree; metrics are unaffected. Duration is exact decimal seconds."},
+        {"R_otelQueueCapacityPropertyDescription", "Positive integer size of the bounded automatic OpenTelemetry lifecycle handoff queue; default 8192."},
     };
 }
 // @formatter:on

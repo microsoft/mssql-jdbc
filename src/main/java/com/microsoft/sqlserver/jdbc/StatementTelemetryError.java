@@ -76,6 +76,21 @@ final class StatementTelemetryError {
                 attributes.put("mssql.error.sql_state", state);
             }
         }
+        if (hasSqlState(exception, "HY008") && "unknown".equals(category)) {
+            category = "canceled";
+            source = "driver";
+        }
+        if (resourceKey == null) {
+            Throwable cause = exception;
+            for (int i = 0; cause != null && i < 8; i++, cause = cause.getCause()) {
+                if (cause instanceof SQLServerException) {
+                    resourceKey = ((SQLServerException) cause).getStatementErrorResourceKey();
+                    if (resourceKey != null) {
+                        break;
+                    }
+                }
+            }
+        }
         if (resourceKey != null) {
             String mapped = resourceCategory(resourceKey);
             if (mapped != null && "unknown".equals(category)) {
@@ -99,6 +114,15 @@ final class StatementTelemetryError {
             }
         }
         return null;
+    }
+
+    private static boolean hasSqlState(Throwable error, String state) {
+        for (int i = 0; error != null && i < 8; i++, error = error.getCause()) {
+            if (error instanceof SQLException && state.equals(((SQLException) error).getSQLState())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean hasCause(Throwable error, Class<?> type) {

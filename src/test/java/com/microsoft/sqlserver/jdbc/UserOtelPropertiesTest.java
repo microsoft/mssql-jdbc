@@ -26,10 +26,12 @@ class UserOtelPropertiesTest {
             names.add(info.name);
         }
         assertTrue(names.containsAll(Arrays.asList("otelEndpoint", "otelAccessTokenCallback", "otelLogLevel",
-                "otelMetricExportIntervalSeconds", "otelSpanAttributeFilters", "otelTelemetryFailOnError")));
+                "otelMetricExportIntervalSeconds", "otelSpanAttributeFilters", "otelQueueCapacity",
+                "otelTelemetryFailOnError")));
         assertFalse(names.contains("otelAccessTokenCallbackClass"));
         assertFalse(names.contains("otelConnectionSpanDurationThreshold"));
         assertFalse(names.contains("otelStatementSpanDurationThreshold"));
+        assertTrue(names.contains("otelQueueCapacity"));
     }
 
     @Test
@@ -68,6 +70,8 @@ class UserOtelPropertiesTest {
                 {"otelLogLevel", "-1"}, {"otelLogLevel", "NaN"}, {"otelMetricExportIntervalSeconds", "0"},
                 {"otelMetricExportIntervalSeconds", "-1"}, {"otelMetricExportIntervalSeconds", "2147483648"},
                 {"otelMetricExportIntervalSeconds", "1.5"}, {"otelMetricExportIntervalSeconds", "NaN"},
+                {"otelQueueCapacity", "0"}, {"otelQueueCapacity", "-1"},
+                {"otelQueueCapacity", "1048577"}, {"otelQueueCapacity", "1.5"},
                 {"otelAccessTokenCallback", "not a class"}};
         for (String[] option : invalid) {
             SQLServerException error = assertThrows(SQLServerException.class,
@@ -103,6 +107,9 @@ class UserOtelPropertiesTest {
         assertFalse((Boolean) ds.getClass().getMethod("getOtelTelemetryFailOnError").invoke(ds));
         ds.getClass().getMethod("setOtelTelemetryFailOnError", boolean.class).invoke(ds, true);
         assertTrue((Boolean) ds.getClass().getMethod("getOtelTelemetryFailOnError").invoke(ds));
+        assertEquals(8192, ds.getClass().getMethod("getOtelQueueCapacity").invoke(ds));
+        ds.getClass().getMethod("setOtelQueueCapacity", int.class).invoke(ds, 32);
+        assertEquals(32, ds.getClass().getMethod("getOtelQueueCapacity").invoke(ds));
     }
 
     @Test
@@ -160,6 +167,25 @@ class UserOtelPropertiesTest {
         assertEquals("60", interval.value);
         assertNotNull(interval.description);
         assertTrue(interval.description.contains("Positive integer"));
+    }
+
+    @Test
+    void queueCapacityRangeAndPropertyInfoAreValidated() throws Exception {
+        Properties properties = new Properties();
+        for (String value : Arrays.asList("1", " 32 ", "8192", "1048576")) {
+            properties.setProperty("otelQueueCapacity", value);
+            assertEquals(Integer.toString(Integer.parseInt(value.trim())),
+                    UserOtelConfiguration.validate(properties).getProperty("otelQueueCapacity"));
+        }
+        for (String value : Arrays.asList("", "0", "-1", "1048577", "1.5", "NaN", "Infinity")) {
+            properties.setProperty("otelQueueCapacity", value);
+            assertThrows(SQLServerException.class, () -> UserOtelConfiguration.validate(properties), value);
+        }
+        DriverPropertyInfo queue = Arrays.stream(new SQLServerDriver()
+                .getPropertyInfo("jdbc:sqlserver://localhost", null))
+                .filter(info -> "otelQueueCapacity".equals(info.name)).findFirst().get();
+        assertEquals("8192", queue.value);
+        assertTrue(queue.description.contains("8192"));
     }
 
     @Test

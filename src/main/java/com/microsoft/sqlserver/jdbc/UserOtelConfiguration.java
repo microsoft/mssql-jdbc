@@ -66,6 +66,13 @@ final class UserOtelConfiguration {
                 throw new IllegalArgumentException();
             }
             options.setProperty(failName, Boolean.toString(Boolean.parseBoolean(failText)));
+            String queueName = SQLServerDriverIntProperty.OTEL_QUEUE_CAPACITY.toString();
+            int queueCapacity = Integer.parseInt(properties.getProperty(queueName,
+                    Integer.toString(SQLServerDriverIntProperty.OTEL_QUEUE_CAPACITY.getDefaultValue())).trim());
+            if (!SQLServerDriverIntProperty.OTEL_QUEUE_CAPACITY.isValidValue(queueCapacity)) {
+                throw new IllegalArgumentException();
+            }
+            options.setProperty(queueName, Integer.toString(queueCapacity));
         } catch (IllegalArgumentException | ArithmeticException | URISyntaxException e) {
             // Neither the value nor the cause is safe to include in diagnostics.
             SQLServerException.makeFromDriverError(null, null,
@@ -141,6 +148,7 @@ final class UserOtelConfiguration {
                 || properties.getProperty("otelAccessTokenCallback") != null
                 || properties.getProperty("otelLogLevel") != null
                 || properties.getProperty("otelMetricExportIntervalSeconds") != null
+                || properties.getProperty("otelQueueCapacity") != null
                 || properties.getProperty("otelSpanAttributeFilters") != null
                 || properties.getProperty("otelTelemetryFailOnError") != null);
     }

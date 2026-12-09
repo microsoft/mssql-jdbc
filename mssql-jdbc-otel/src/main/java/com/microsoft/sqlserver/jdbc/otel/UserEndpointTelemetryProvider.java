@@ -18,6 +18,7 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
@@ -76,7 +77,7 @@ import io.opentelemetry.sdk.trace.samplers.Sampler;
  */
 public final class UserEndpointTelemetryProvider implements UserOtelTelemetryProvider {
     private static final String SCOPE = "com.microsoft.sqlserver.jdbc";
-    private static final int MAX_QUEUE = 8192;
+    private static final int DEFAULT_QUEUE_CAPACITY = 8192;
     private static final int MAX_ENDPOINTS = 32;
     private static final int MAX_TREES = 256;
     private static final int MAX_TREE_EVENTS = 512;
@@ -85,6 +86,7 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
     private static final Duration EXPORT_TIMEOUT = Duration.ofSeconds(3);
     private static final AtomicLong ROUTES = new AtomicLong();
     private static volatile Registry registry;
+    private static final ConcurrentHashMap<Integer, Registry> registries = new ConcurrentHashMap<>();
 
     /** Public no-op constructor for ServiceLoader; no SDK or background work is initialized here. */
     public UserEndpointTelemetryProvider() {}
@@ -93,16 +95,7 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
     public PerformanceLogCallback create(Properties options) {
         try {
             Options route = new Options(options);
-            Registry current = registry;
-            if (current == null || current.closed) {
-                synchronized (UserEndpointTelemetryProvider.class) {
-                    current = registry;
-                    if (current == null || current.closed) {
-                        current = new Registry();
-                        registry = current;
-                    }
-                }
-            }
+            Registry current = registry(route.queueCapacity);
             if (route.failOnError) {
                 current.initialize(route);
             }
@@ -132,8 +125,21 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
         if (nanos < 0) {
             throw new IllegalArgumentException("Invalid telemetry wait duration");
         }
-        Registry current = registry;
-        if (current == null) {
+        boolean success = true;
+        Registry defaultRegistry = registry;
+        if (defaultRegistry != null) {
+            success &= flushRegistry(defaultRegistry, nanos);
+        }
+        for (Registry extra : registries.values()) {
+            if (extra != defaultRegistry) {
+                success &= flushRegistry(extra, nanos);
+            }
+        }
+        return success;
+    }
+
+    private static boolean flushRegistry(Registry current, long nanos) {
+        if (current == null || current.closed) {
             return true;
         }
         CompletableFuture<Boolean> completion = new CompletableFuture<>();
@@ -162,9 +168,15 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
      * Safe to call repeatedly. Existing callbacks become no-ops; new connections can start a fresh registry.
      */
     public static synchronized void shutdown() {
-        Registry current = registry;
+        Registry defaultRegistry = registry;
         registry = null;
-        if (current != null) {
+        java.util.List<Registry> toStop = new java.util.ArrayList<>();
+        if (defaultRegistry != null) {
+            toStop.add(defaultRegistry);
+        }
+        toStop.addAll(registries.values());
+        registries.clear();
+        for (Registry current : toStop) {
             current.admission.lock();
             try {
                 current.closed = true;
@@ -181,6 +193,7 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
         final long id = ROUTES.incrementAndGet();
         final UserOtelSpanAttributeFilters spanAttributeFilters;
         final boolean failOnError;
+        final int queueCapacity;
 
         Options(Properties options) {
             ClassLoader loader = Thread.currentThread().getContextClassLoader();
@@ -196,6 +209,12 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
             }
             spanAttributeFilters = UserOtelSpanAttributeFilters.parse(options.getProperty("otelSpanAttributeFilters"));
             failOnError = Boolean.parseBoolean(options.getProperty("otelTelemetryFailOnError", "false"));
+            int queueCapacity = Integer.parseInt(options.getProperty("otelQueueCapacity",
+                    Integer.toString(DEFAULT_QUEUE_CAPACITY)).trim());
+            if (queueCapacity <= 0 || queueCapacity > 1048576) {
+                throw new IllegalArgumentException();
+            }
+            this.queueCapacity = queueCapacity;
         }
 
         boolean traces(PerformanceLogEvent root, Tree tree) {
@@ -292,9 +311,11 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
         final Thread worker;
         volatile boolean closed;
         long observedEpoch;
+        final int queueCapacity;
 
-        Registry() {
-            worker = new Thread(this, "mssql-user-otel-ingest");
+        Registry(int queueCapacity) {
+            this.queueCapacity = queueCapacity;
+            worker = new Thread(this, "mssql-user-otel-ingest-" + queueCapacity);
             worker.setDaemon(true);
             worker.setContextClassLoader(UserEndpointTelemetryProvider.class.getClassLoader());
             worker.start();
@@ -350,7 +371,7 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
                 if (closed) {
                     return false;
                 }
-                if (queued.get() >= MAX_QUEUE) {
+                if (queued.get() >= queueCapacity) {
                     lossEpoch.incrementAndGet();
                     return false;
                 }
@@ -919,4 +940,21 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
         return completion;
     }
 
+    private static Registry registry(int queueCapacity) {
+        if (queueCapacity == DEFAULT_QUEUE_CAPACITY) {
+            Registry current = registry;
+            if (current == null || current.closed) {
+                synchronized (UserEndpointTelemetryProvider.class) {
+                    current = registry;
+                    if (current == null || current.closed) {
+                        current = new Registry(queueCapacity);
+                        registry = current;
+                    }
+                }
+            }
+            registries.put(queueCapacity, current);
+            return current;
+        }
+        return registries.computeIfAbsent(queueCapacity, Registry::new);
+    }
 }

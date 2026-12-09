@@ -13,6 +13,30 @@ import org.junit.jupiter.api.Test;
 class SqlStatementSanitizerTest {
 
     @Test
+    void onlyRecognizedDataStatementsAreEligible() {
+        for (String sql : new String[] {"SET PASSWORD MySecret", "CREATE LOGIN test WITH PASSWORD = MySecret",
+                "BEGIN dbo.authenticate MySecret END", "CALL dbo.authenticate(MySecret)",
+                "SELECT 1; [dbo].authenticate MySecret", "SELECT 1; authenticate MySecret"}) {
+            assertNull(SqlStatementSanitizer.mask(sql));
+        }
+        assertEquals("INSERT INTO test VALUES (?)", SqlStatementSanitizer.mask("INSERT INTO test VALUES ('secret')"));
+        assertEquals("UPDATE test SET x = ?", SqlStatementSanitizer.mask("UPDATE test SET x = 'secret'"));
+        assertEquals("DELETE FROM test WHERE x = ?", SqlStatementSanitizer.mask("DELETE FROM test WHERE x = 'secret'"));
+    }
+
+    @Test
+    void rejectsImplicitProcedureCallsAndJdbcCallEscapes() {
+        String[] statements = {"dbo.authenticate @password = MySecret", "authenticate MySecret",
+                "[dbo].[authenticate] @password = MySecret", "/* comment */ dbo.authenticate MySecret",
+                "-- comment\ndbo.authenticate MySecret", "{call dbo.authenticate(MySecret)}",
+                "{? = call dbo.authenticate(MySecret)}", "SELECT 1; dbo.authenticate MySecret",
+                "SELECT 1; /* comment */ {call dbo.authenticate(MySecret)}"};
+        for (String statement : statements) {
+            assertNull(SqlStatementSanitizer.mask(statement));
+        }
+    }
+
+    @Test
     void masksSingleQuotedUnicodeAndDoubleQuotedLiterals() {
         assertEquals("SELECT ?, ?", SqlStatementSanitizer.mask("SELECT N'SECRET', \"SECRET\""));
     }

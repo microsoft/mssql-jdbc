@@ -291,6 +291,9 @@ public class SQLServerStatement implements ISQLServerStatement {
                         try {
                             executeCommand(newStmtCmd);
                         } catch (SQLServerException e) {
+                            if (creationToFirstPacketScope != null) {
+                                creationToFirstPacketScope.setException(e);
+                            }
                             StatementPerformanceState.Node attempt = StatementPerformanceState.currentAttempt(this);
                             if (attempt != null) {
                                 attempt.scope.setException(e);
@@ -465,6 +468,18 @@ public class SQLServerStatement implements ISQLServerStatement {
         if (firstPacketToFirstResponseScope != null) {
             firstPacketToFirstResponseScope.close();
             firstPacketToFirstResponseScope = null;
+        }
+    }
+
+    final void recordFirstResponseFailure(SQLServerException failure) {
+        if (firstPacketToFirstResponseScope != null) {
+            firstPacketToFirstResponseScope.setException(failure);
+        }
+    }
+
+    final void recordRequestBuildFailure(Exception failure) {
+        if (creationToFirstPacketScope != null) {
+            creationToFirstPacketScope.setException(failure);
         }
     }
 
@@ -974,8 +989,9 @@ public class SQLServerStatement implements ISQLServerStatement {
 
                 // this shouldn't happen, caller probably meant to call executeLargeUpdate
                 if (updateCount < Integer.MIN_VALUE || updateCount > Integer.MAX_VALUE)
-                    SQLServerException.makeFromDriverError(connection, this,
-                            SQLServerException.getErrString("R_updateCountOutofRange"), null, true);
+                        SQLServerException.makeFromDriverErrorWithResourceKey(connection, this,
+                            SQLServerException.getErrString("R_updateCountOutofRange"), null, true,
+                            "R_updateCountOutofRange");
 
                 if (loggerExternal.isLoggable(Level.FINER)) {
                     loggerExternal.exiting(getClassNameLogging(), "executeUpdate", updateCount);
@@ -1166,6 +1182,9 @@ public class SQLServerStatement implements ISQLServerStatement {
                     startFirstPacketToFirstResponseTracking();
                     try {
                         ensureExecuteResultsReader(execCmd.startResponse(isResponseBufferingAdaptive));
+                    } catch (SQLServerException e) {
+                        firstPacketToFirstResponseScope.setException(e);
+                        throw e;
                     } finally {
                         endFirstPacketToFirstResponseTracking();
                     }
@@ -1182,16 +1201,17 @@ public class SQLServerStatement implements ISQLServerStatement {
         // If execution produced no result set, then throw an exception if executeQuery() was used.
         if (null == resultSet) {
             if (EXECUTE_QUERY == executeMethod) {
-                SQLServerException.makeFromDriverError(connection, this,
-                        SQLServerException.getErrString("R_noResultset"), null, true);
+                SQLServerException.makeFromDriverErrorWithResourceKey(connection, this,
+                    SQLServerException.getErrString("R_noResultset"), null, true, "R_noResultset");
             }
         }
         // Otherwise, if execution produced a result set, then throw an exception
         // if executeUpdate() or executeBatch() was used.
         else {
             if (EXECUTE_UPDATE == executeMethod || EXECUTE_BATCH == executeMethod) {
-                SQLServerException.makeFromDriverError(connection, this,
-                        SQLServerException.getErrString("R_resultsetGeneratedForUpdate"), null, false);
+                SQLServerException.makeFromDriverErrorWithResourceKey(connection, this,
+                    SQLServerException.getErrString("R_resultsetGeneratedForUpdate"), null, false,
+                    "R_resultsetGeneratedForUpdate");
             }
         }
     }
@@ -1266,6 +1286,9 @@ public class SQLServerStatement implements ISQLServerStatement {
                 startFirstPacketToFirstResponseTracking();
                 try {
                     ensureExecuteResultsReader(execCmd.startResponse(isResponseBufferingAdaptive));
+                } catch (SQLServerException e) {
+                    firstPacketToFirstResponseScope.setException(e);
+                    throw e;
                 } finally {
                     endFirstPacketToFirstResponseTracking();
                 }
@@ -1280,8 +1303,9 @@ public class SQLServerStatement implements ISQLServerStatement {
 
         // If execution produced a result set, then throw an exception
         if (null != resultSet) {
-            SQLServerException.makeFromDriverError(connection, this,
-                    SQLServerException.getErrString("R_resultsetGeneratedForUpdate"), null, false);
+                SQLServerException.makeFromDriverErrorWithResourceKey(connection, this,
+                    SQLServerException.getErrString("R_resultsetGeneratedForUpdate"), null, false,
+                    "R_resultsetGeneratedForUpdate");
         }
     }
 
@@ -2623,6 +2647,9 @@ public class SQLServerStatement implements ISQLServerStatement {
                 startFirstPacketToFirstResponseTracking();
                 try {
                     ensureExecuteResultsReader(execCmd.startResponse(isResponseBufferingAdaptive));
+                } catch (SQLServerException e) {
+                    firstPacketToFirstResponseScope.setException(e);
+                    throw e;
                 } finally {
                     endFirstPacketToFirstResponseTracking();
                 }
@@ -2729,8 +2756,9 @@ public class SQLServerStatement implements ISQLServerStatement {
 
                 // this shouldn't happen, caller probably meant to call executeLargeUpdate
                 if (updateCount < Integer.MIN_VALUE || updateCount > Integer.MAX_VALUE)
-                    SQLServerException.makeFromDriverError(connection, this,
-                            SQLServerException.getErrString("R_updateCountOutofRange"), null, true);
+                    SQLServerException.makeFromDriverErrorWithResourceKey(connection, this,
+                        SQLServerException.getErrString("R_updateCountOutofRange"), null, true,
+                        "R_updateCountOutofRange");
 
                 if (loggerExternal.isLoggable(Level.FINER)) {
                     loggerExternal.exiting(getClassNameLogging(), "executeUpdate", updateCount);

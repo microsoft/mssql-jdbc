@@ -18,8 +18,25 @@ final class SqlStatementSanitizer {
         }
         StringBuilder output = new StringBuilder(Math.min(sql.length(), MAX_OUTPUT));
         int length = sql.length();
+        boolean statementStart = true;
         for (int i = 0; i < length && output.length() < MAX_OUTPUT; ) {
             char current = sql.charAt(i);
+            boolean comment = i + 1 < length && ((current == '-' && sql.charAt(i + 1) == '-')
+                    || (current == '/' && sql.charAt(i + 1) == '*'));
+            if (statementStart && !Character.isWhitespace(current) && !comment && current != ';') {
+                int end = i;
+                while (end < length && isIdentifierPart(sql.charAt(end))) {
+                    end++;
+                }
+                // Fail closed for implicit procedures, JDBC call escapes, and administrative statements.
+                // Only data statements with a recognized leading keyword have a supported masking grammar.
+                String keyword = sql.substring(i, end).toUpperCase(java.util.Locale.ROOT);
+                if (!"SELECT".equals(keyword) && !"INSERT".equals(keyword) && !"UPDATE".equals(keyword)
+                        && !"DELETE".equals(keyword) && !"MERGE".equals(keyword)) {
+                    return null;
+                }
+                statementStart = false;
+            }
             if (current == '-' && i + 1 < length && sql.charAt(i + 1) == '-') {
                 i += 2;
                 while (i < length && sql.charAt(i) != '\n' && sql.charAt(i) != '\r') {
@@ -93,6 +110,9 @@ final class SqlStatementSanitizer {
                 i = end;
             } else {
                 output.append(current);
+                if (current == ';') {
+                    statementStart = true;
+                }
                 i++;
             }
         }

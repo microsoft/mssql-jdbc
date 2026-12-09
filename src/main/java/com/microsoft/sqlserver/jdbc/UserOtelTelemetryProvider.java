@@ -24,7 +24,8 @@ public interface UserOtelTelemetryProvider {
      *
      * The options contain only validated {@code otelEndpoint}, {@code otelLogLevel} (default {@code "0"}), and, when
      * supplied, {@code otelAccessTokenCallback} and {@code otelSpanAttributeFilters}, plus
-     * {@code otelMetricExportIntervalSeconds} (positive integer, default {@code "60"}) and
+     * {@code otelMetricExportIntervalSeconds} (positive integer, default {@code "60"}),
+     * {@code otelQueueCapacity} (positive integer, default {@code "8192"}) and
      * {@code otelTelemetryFailOnError} (default {@code "false"}). Providers use {@link UserOtelSpanAttributeFilters}
      * for exact span naming, parsing and selection: unscoped predicates AND on root END; scoped predicates AND on
      * the same candidate END, OR across groups of the root kind, ignoring other kinds. Missing candidates do not

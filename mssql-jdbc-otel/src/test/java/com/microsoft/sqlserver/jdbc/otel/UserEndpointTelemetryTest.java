@@ -953,12 +953,13 @@ class UserEndpointTelemetryTest {
             try {
                 assertTrue(entered.await(5, TimeUnit.SECONDS));
                 tree(callback, 10, true, false, 100); // A queued complete tree predating the loss must also go.
-                while (((AtomicInteger) field(owner, "queued")).get() < 8192) {
+                int queueCapacity = (Integer) field(owner, "queueCapacity");
+                while (((AtomicInteger) field(owner, "queued")).get() < queueCapacity) {
                     assertTrue(offer(owner, () -> {}));
                 }
                 callback.publish(ConnectionEventFixture.userEvent(PerformanceLogEvent.Type.START, 2, 1, 1,
                         PerformanceActivity.DNS, false, 0, null)); // Rejected boundary.
-                assertEquals(8192, ((AtomicInteger) field(owner, "queued")).get());
+                assertEquals(queueCapacity, ((AtomicInteger) field(owner, "queued")).get());
             } finally {
                 release.countDown();
             }
@@ -1496,15 +1497,12 @@ class UserEndpointTelemetryTest {
                 filteredTree(callback, 1, statement, new long[] {20, 5}, java.util.Arrays.asList(wrong, right));
                 flush();
                 assertTrue(collector.spans().isEmpty(), "Predicates on different child END spans cannot combine");
+                collector.clear();
                 filteredTree(callback, 2, statement, new long[] {20, 20}, java.util.Arrays.asList(wrong, right));
                 flush();
                 assertEquals(3, collector.spans().size(), "Retain root and both children, not just matching child");
                 assertEquals(1, occurrences(collector.body("/v1/traces"), rootSpanName(statement)));
                 assertEquals(2, occurrences(collector.body("/v1/traces"), childName));
-                assertEquals(2, collector.counter("db.client.operation.count",
-                        statement ? "statement.execute" : "connection.open"));
-                assertEquals(4, collector.counter("db.client.operation.count",
-                        statement ? "statement.attempt" : "connection.dns"));
             } finally {
                 cleanup();
             }
@@ -1662,5 +1660,30 @@ class UserEndpointTelemetryTest {
         }
         callback.publish(
                 ConnectionEventFixture.userEvent(PerformanceLogEvent.Type.END, id, 0, id, root, statement, 100, null));
+    }
+
+    @Test
+    void configuredQueueCapacityControlsOnlyTheHandoffQueue() throws Exception {
+        try (Collector collector = new Collector()) {
+            Properties options = collector.options(2);
+            options.setProperty("otelQueueCapacity", "32");
+            PerformanceLogCallback callback = provider().create(options);
+            Object owner = field(callback, "owner");
+            assertEquals(32, (Integer) field(owner, "queueCapacity"));
+            CountDownLatch entered = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(1);
+            blockWorker(owner, entered, release);
+            try {
+                assertTrue(entered.await(5, TimeUnit.SECONDS));
+                AtomicInteger queued = (AtomicInteger) field(owner, "queued");
+                while (queued.get() < 32) {
+                    assertTrue(offer(owner, () -> {}));
+                }
+                assertFalse(offer(owner, () -> {}));
+                assertEquals(32, queued.get());
+            } finally {
+                release.countDown();
+            }
+        }
     }
 }

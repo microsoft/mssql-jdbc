@@ -96,6 +96,13 @@ public final class SQLServerException extends java.sql.SQLException {
     /** driver error code */
     private int driverErrorCode = DRIVER_ERROR_NONE;
 
+    /** Literal resource key captured at an audited statement failure site; never derived from message text. */
+    private transient String statementErrorResourceKey;
+
+    final String getStatementErrorResourceKey() {
+        return statementErrorResourceKey;
+    }
+
     /** SQL server error */
     private SQLServerError sqlServerError;
 
@@ -338,6 +345,17 @@ public final class SQLServerException extends java.sql.SQLException {
      */
     static void makeFromDriverError(SQLServerConnection con, Object obj, String errText, String state,
             boolean bStack, Throwable cause) throws SQLServerException {
+        makeFromDriverError(con, obj, errText, state, bStack, cause, null);
+        }
+
+        /** Preserve the literal resource key without changing JDBC exception construction or SQL state mapping. */
+        static void makeFromDriverErrorWithResourceKey(SQLServerConnection con, Object obj, String errText, String state,
+            boolean bStack, String resourceKey) throws SQLServerException {
+        makeFromDriverError(con, obj, errText, state, bStack, null, resourceKey);
+        }
+
+        private static void makeFromDriverError(SQLServerConnection con, Object obj, String errText, String state,
+            boolean bStack, Throwable cause, String resourceKey) throws SQLServerException {
         // The sql error code is 0 since the error was not returned from the database
         // The state code is supplied by the calling code as XOPEN compliant.
         // XOPEN is used as the primary code here since they are published free
@@ -353,6 +371,7 @@ public final class SQLServerException extends java.sql.SQLException {
         // Use the new constructor that sets cause BEFORE logging (so logs include the cause chain)
         SQLServerException theException = new SQLServerException(obj,
                 SQLServerException.checkAndAppendClientConnId(errText, con), stateCode, 0, bStack, cause);
+        theException.statementErrorResourceKey = resourceKey;
 
         if ((null != state && state.equals(EXCEPTION_XOPEN_CONNECTION_FAILURE)) && (null != con)) {
             con.notifyPooledConnection(theException);

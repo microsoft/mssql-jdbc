@@ -2133,4 +2133,15 @@ public class SQLServerDataSource
             return ds;
         }
     }
+
+    /** Sets the bounded automatic-telemetry lifecycle handoff queue capacity. */
+    public void setOtelQueueCapacity(int capacity) {
+        setIntProperty(connectionProps, SQLServerDriverIntProperty.OTEL_QUEUE_CAPACITY.toString(), capacity);
+    }
+
+    /** Returns the automatic-telemetry lifecycle handoff queue capacity. */
+    public int getOtelQueueCapacity() {
+        return getIntProperty(connectionProps, SQLServerDriverIntProperty.OTEL_QUEUE_CAPACITY.toString(),
+                SQLServerDriverIntProperty.OTEL_QUEUE_CAPACITY.getDefaultValue());
+    }
 }

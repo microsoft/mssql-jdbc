@@ -59,6 +59,7 @@ Sources: [core validation and discovery](../src/main/java/com/microsoft/sqlserve
 | `otelMetricExportIntervalSeconds` | `60` | Positive integer **seconds**, from `1` through `2147483647`. Whitespace is trimmed; fractional/scientific-notation values are not accepted. Different intervals use separate pipelines. |
 | `otelSpanAttributeFilters` | Absent: no selection filter | Comma-separated predicates with optional outer braces. Unscoped predicates AND on root END; exact span-name-scoped groups AND on the same candidate END and OR within the root operation kind. See selection rules below. |
 | `otelTelemetryFailOnError` | `false` | Boolean. `false` isolates telemetry failures from SQL functionality. `true` surfaces configuration/provider setup failures and waits up to three seconds for worker-side SDK initialization. It does not synchronously test the collector or acquire a token. |
+| `otelQueueCapacity` | `8192` | Positive integer handoff queue capacity, from `1` through `1048576`. It limits lifecycle work waiting for the automatic-route ingestion worker. Internal SDK/export buffers remain implementation limits. |
 
 Duration predicates use finite nonnegative decimal **seconds** and must not exceed `9223372036.854775807` (signed-long maximum nanoseconds). Fractional and scientific-notation values are supported. Decimal precision is retained through comparison, including sub-nanosecond fractions; it is not truncated to whole seconds or rounded to a nanosecond first. Negative, NaN, infinity, and out-of-range values are rejected.
 
@@ -74,6 +75,7 @@ The concrete `SQLServerDataSource` provides the following getter/setter pairs:
 | `setOtelMetricExportIntervalSeconds(int)` | `getOtelMetricExportIntervalSeconds()` |
 | `setOtelSpanAttributeFilters(String)` | `getOtelSpanAttributeFilters()` |
 | `setOtelTelemetryFailOnError(boolean)` | `getOtelTelemetryFailOnError()` |
+| `setOtelQueueCapacity(int)` | `getOtelQueueCapacity()` |
 
 String getters return `null` when unset; the level getter returns `0`, and the metric interval getter returns `60`. Setters store values; validation occurs when connecting, including when an explicit telemetry option is supplied without an endpoint. Passing `null` to a string setter leaves its current value unchanged; it does not clear an existing setting.
 
@@ -271,7 +273,7 @@ Current implementation bounds are fixed, not connection options:
 
 | Resource | Bound/behavior |
 | --- | --- |
-| Shared ingestion queue | `8192` queued tasks; admission also drops immediately on lock contention. |
+| Shared ingestion queue | `otelQueueCapacity` queued tasks (`8192` by default); admission also drops immediately on lock contention. |
 | Shared transport registry | `32` endpoint/callback/class-loader/metric-interval keys; a new key is declined at capacity without evicting an active transport. |
 | Pending span trees | `256` across the registry. |
 | One pending tree | Up to `512` START entries and `512` END entries (at most `512` spans); malformed/incomplete/oversized trees are dropped whole. |
