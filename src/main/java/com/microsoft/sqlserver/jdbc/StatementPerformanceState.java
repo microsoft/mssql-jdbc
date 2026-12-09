@@ -40,8 +40,8 @@ final class StatementPerformanceState {
     }
 
     static Node enter(SQLServerStatement statement, PerformanceActivity activity, String userSql) {
-        Node parent = activity == PerformanceActivity.STATEMENT_INVOCATION ? null : current(statement);
-        Node node = new Node(statement, activity, parent, userSql);
+            Node parent = activity == PerformanceActivity.STATEMENT_INVOCATION ? null : current(statement);
+            Node node = new Node(statement, activity, parent, userSql);
         for (Node ancestor = parent; ancestor != null; ancestor = ancestor.parent) {
             ancestor.pending = null;
         }
@@ -172,9 +172,32 @@ final class StatementPerformanceState {
             return owner == Thread.currentThread();
         }
 
+        private static boolean containsException(Throwable terminal, Throwable expected) {
+            for (Throwable current = terminal, next; current != null;) {
+                if (current == expected) {
+                    return true;
+                }
+                next = current.getCause();
+                if (next == null && current instanceof java.sql.SQLException) {
+                    next = ((java.sql.SQLException) current).getNextException();
+                }
+                if (next == current) {
+                    break;
+                }
+                current = next;
+            }
+            return false;
+        }
+
         void fail(Exception exception, String resourceKey) {
             if (exception != null && isOwner() && failure == null) {
-                failure = pending == null ? new Failure(exception, this, resourceKey) : pending;
+                if (pending != null && (containsException(exception, pending.exception)
+                        || (exception instanceof java.sql.BatchUpdateException
+                                && pending.exception instanceof SQLServerException))) {
+                    failure = pending;
+                } else {
+                    failure = new Failure(exception, this, resourceKey);
+                }
                 for (Node ancestor = parent; ancestor != null; ancestor = ancestor.parent) {
                     ancestor.pending = failure;
                 }
@@ -272,18 +295,32 @@ final class StatementPerformanceState {
             if (sql == null) {
                 return "unknown";
             }
-            String value = sql.trim().toLowerCase(java.util.Locale.ROOT);
-            String[] known = {"select", "insert", "update", "delete", "merge", "call", "exec", "create", "alter", "drop"};
-            for (String candidate : known) {
-                if (value.startsWith(candidate + " ") || value.equals(candidate) || value.startsWith(candidate + "(")) {
-                    if ("exec".equals(candidate)) {
-                        return "call";
-                    }
-                    if ("create".equals(candidate) || "alter".equals(candidate) || "drop".equals(candidate)) {
-                        return "ddl";
-                    }
-                    return candidate;
+            int start = 0;
+            while (start < sql.length() && Character.isWhitespace(sql.charAt(start))) {
+                start++;
+            }
+            if (start == sql.length()) {
+                return "unknown";
+            }
+            int end = start;
+            while (end < sql.length() && end - start < 16) {
+                char ch = sql.charAt(end);
+                if (Character.isWhitespace(ch) || ch == '(' || ch == ';') {
+                    break;
                 }
+                end++;
+            }
+            String value = sql.substring(start, end).toLowerCase(java.util.Locale.ROOT);
+            if (value.equals("select") || value.equals("insert") || value.equals("update") || value.equals("delete")
+                    || value.equals("merge") || value.equals("call")) {
+                return value;
+            }
+            if (value.equals("exec") || value.equals("execute")) {
+                return "call";
+            }
+            if (value.equals("create") || value.equals("alter") || value.equals("drop")
+                    || value.equals("truncate")) {
+                return "ddl";
             }
             return "unknown";
         }

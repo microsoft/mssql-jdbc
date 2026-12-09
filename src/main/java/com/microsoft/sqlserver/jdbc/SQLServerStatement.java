@@ -324,7 +324,10 @@ public class SQLServerStatement implements ISQLServerStatement {
                             MessageFormat form = new MessageFormat(
                                     SQLServerException.getErrString("R_InvalidRetryInterval"));
                             Object[] msgArgs = {timeToWait, queryTimeout};
-                            throw new SQLServerException(null, form.format(msgArgs), null, 0, true);
+                            SQLServerException retryFailure = new SQLServerException(null, form.format(msgArgs), null, 0,
+                                    true);
+                            recordRequestBuildFailure(retryFailure);
+                            throw retryFailure;
                         }
                         
                         // Note: The finally block closes the creationToFirstPacketScope BEFORE we sleep here.
@@ -3274,7 +3277,7 @@ final class JDBCSyntaxTranslator {
     }
 
     // This pattern matches the LIMIT syntax with an OFFSET clause. The driver does not support OFFSET expression in the
-    // LIMIT clause.
+    // LIMIT escape syntax.
     // It will throw an exception if OFFSET is present in the LIMIT escape syntax.
     private final static Pattern LIMIT_SYNTAX_WITH_OFFSET = Pattern
             .compile("\\{\\s*[lL][iI][mM][iI][tT]\\s+(.*)\\s+[oO][fF][fF][sS][eE][tT]\\s+(.*)\\}");

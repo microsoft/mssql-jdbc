@@ -76,10 +76,6 @@ final class StatementTelemetryError {
                 attributes.put("mssql.error.sql_state", state);
             }
         }
-        if (hasSqlState(exception, "HY008") && "unknown".equals(category)) {
-            category = "canceled";
-            source = "driver";
-        }
         if (resourceKey == null) {
             Throwable cause = exception;
             for (int i = 0; cause != null && i < 8; i++, cause = cause.getCause()) {
@@ -100,6 +96,10 @@ final class StatementTelemetryError {
                 attributes.put("mssql.error.code", "jdbc:" + resourceKey);
             }
         }
+        if (hasSqlState(exception, "HY008") && "unknown".equals(category)) {
+            category = "canceled";
+            source = "driver";
+        }
         attributes.put("mssql.error.category", category);
         attributes.put("mssql.error.phase", safePhase(phase));
         attributes.put("mssql.error.source", source);
@@ -108,12 +108,21 @@ final class StatementTelemetryError {
     }
 
     private static SQLServerException findSqlServerException(Throwable error) {
+        SQLServerException fallback = null;
         for (int i = 0; error != null && i < 8; i++, error = error.getCause()) {
             if (error instanceof SQLServerException) {
-                return (SQLServerException) error;
+                SQLServerException candidate = (SQLServerException) error;
+                if (fallback == null) {
+                    fallback = candidate;
+                }
+                if (candidate.getSQLServerError() != null
+                        || candidate.getDriverErrorCode() != SQLServerException.DRIVER_ERROR_NONE
+                        || candidate.getStatementErrorResourceKey() != null) {
+                    return candidate;
+                }
             }
         }
-        return null;
+        return fallback;
     }
 
     private static boolean hasSqlState(Throwable error, String state) {
@@ -200,7 +209,13 @@ final class StatementTelemetryError {
     }
 
     private static String safePhase(String phase) {
-        return "request_build".equals(phase) || "server_call".equals(phase) || "first_response".equals(phase)
-                || "attempt".equals(phase) ? phase : "unknown";
+        if ("request_build".equals(phase) || "server_call".equals(phase) || "first_response".equals(phase)
+                || "attempt".equals(phase) || "statement.execute".equals(phase)
+                || "retry_backoff".equals(phase) || "result_process".equals(phase)
+                || "encryption_metadata".equals(phase) || "prepare".equals(phase)
+                || "batch".equals(phase)) {
+            return phase;
+        }
+        return "unknown";
     }
 }

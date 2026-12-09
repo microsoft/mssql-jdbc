@@ -196,11 +196,13 @@ class PerformanceLog {
                 return;
             }
             this.exception = e;
+            String resourceKey = e instanceof SQLServerException
+                    ? ((SQLServerException) e).getStatementErrorResourceKey() : null;
             if (lifecycle != null && !closed) {
-                lifecycle.fail(e, null);
+                lifecycle.fail(e, resourceKey);
             }
             if (statementLifecycle != null && !closed) {
-                statementLifecycle.fail(e, null);
+                statementLifecycle.fail(e, resourceKey);
             }
         }
 
