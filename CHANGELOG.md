@@ -15,11 +15,6 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/)
 
 ### Changed
 
-- **Enhance Azure Key Vault Metadata Path Validation**
-  - **What was changed**: Applied configured trusted endpoint validation to column master key metadata signing and verification, and matched endpoint suffixes on DNS label boundaries.
-  - **Who benefits**: Applications using the Azure Key Vault provider with enclave computations.
-  - **Impact**: Metadata paths are validated before cache lookup or Key Vault operations. Existing null/empty path errors and enclave-disabled behavior are preserved.
-
 - **Upgrade Azure SDK and Transitive Jackson Dependencies** [#3081](https://github.com/microsoft/mssql-jdbc/pull/3081)
   - **What was changed**: Upgraded `azure-security-keyvault-keys` to 4.11.3, `azure-identity` to 1.18.7, and `azure-core-http-netty` to 1.16.8, bringing in Jackson databind 2.18.11.
   - **Who benefits**: Applications using the optional Azure SDK integrations.
