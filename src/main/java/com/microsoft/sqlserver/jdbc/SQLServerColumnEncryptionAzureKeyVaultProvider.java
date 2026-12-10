@@ -640,7 +640,10 @@ public class SQLServerColumnEncryptionAzureKeyVaultProvider extends SQLServerCol
                     host = host.toLowerCase(Locale.ENGLISH);
                 }
                 for (final String endpoint : akvTrustedEndpoints) {
-                    if (null != host && host.endsWith(endpoint)) {
+                    String trustedEndpoint = endpoint.toLowerCase(Locale.ENGLISH);
+                    // Match complete DNS labels rather than arbitrary hostname suffixes.
+                    String suffix = trustedEndpoint.startsWith(".") ? trustedEndpoint : "." + trustedEndpoint;
+                    if (null != host && (host.equals(trustedEndpoint) || host.endsWith(suffix))) {
                         return;
                     }
                 }
@@ -869,6 +872,8 @@ public class SQLServerColumnEncryptionAzureKeyVaultProvider extends SQLServerCol
         }
 
         KeyStoreProviderCommon.validateNonEmptyMasterKeyPath(masterKeyPath);
+        // Validate the endpoint before metadata cache lookup or Key Vault client use.
+        this.validateNonEmptyAKVPath(masterKeyPath);
 
         CMKMetadataSignatureInfo key = new CMKMetadataSignatureInfo(masterKeyPath, allowEnclaveComputations, signature);
 
@@ -923,7 +928,7 @@ public class SQLServerColumnEncryptionAzureKeyVaultProvider extends SQLServerCol
      * Sign column master key metadata
      * 
      * @param masterKeyPath
-     *        master key path
+     *        Azure Key Vault key URL matching a configured trusted endpoint
      * 
      * @param allowEnclaveComputations
      *        flag whether to allow enclave computations
@@ -942,6 +947,7 @@ public class SQLServerColumnEncryptionAzureKeyVaultProvider extends SQLServerCol
         }
 
         KeyStoreProviderCommon.validateNonEmptyMasterKeyPath(masterKeyPath);
+        this.validateNonEmptyAKVPath(masterKeyPath);
 
         byte[] signedHash = null;
         try {
