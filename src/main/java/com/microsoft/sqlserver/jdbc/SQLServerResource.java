@@ -370,6 +370,8 @@ public final class SQLServerResource extends ListResourceBundle {
         {"R_FedAuthInfoFailedToReadData", "Failed to read FedAuthInfoData."},
         {"R_FedAuthInfoLengthTooShortForData", "FEDAUTHINFO token stream is not long enough ({0}) to contain the data it claims to."},
         {"R_FedAuthInfoDoesNotContainStsurlAndSpn", "FEDAUTHINFO token stream does not contain both STSURL and SPN."},
+        {"R_FedAuthInfoInvalidStsurl", "FEDAUTHINFO contains an unsupported identity authority (STSURL)."},
+        {"R_FedAuthInfoInvalidSpn", "FEDAUTHINFO contains an unsupported SQL resource (SPN)."},
         {"R_MSALExecution", "Failed to authenticate the user {0} in Active Directory (Authentication={1})."},
         {"R_MSALAuthComplete", "Authentication complete. You can close the browser and return to the application."},
         {"R_UnrequestedFeatureAckReceived", "Unrequested feature acknowledge is received. Feature ID: {0}."},

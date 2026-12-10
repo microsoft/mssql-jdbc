@@ -14,6 +14,8 @@ import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.SocketException;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.net.UnknownHostException;
 import java.sql.Blob;
 import java.sql.CallableStatement;
@@ -745,9 +747,55 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
         }
     }
 
+    // Enumerate identity hosts and SQL resources separately: accepting one does not authorize the other.
+    private static final List<String> FEDAUTH_AUTHORITY_HOSTS = Arrays.asList("login.microsoftonline.com",
+            "login.windows.net", "sts.windows.net", "login.microsoftonline.us", "login.usgovcloudapi.net",
+            "login.chinacloudapi.cn", "login.partner.microsoftonline.cn", "login.microsoftonline.de");
+    private static final List<String> FEDAUTH_SQL_RESOURCE_HOSTS = Arrays.asList("database.windows.net",
+            "database.usgovcloudapi.net", "database.chinacloudapi.cn", "database.cloudapi.de");
+
     class SqlFedAuthInfo {
         String spn;
         String stsurl;
+
+        /**
+         * Checks server-provided metadata before any authentication provider or application callback consumes it.
+         * Accepted values are deliberately left unchanged to preserve existing token scope construction.
+         */
+        void validate() throws SQLServerException {
+            URI authority = parseHttpsUri(stsurl, "R_FedAuthInfoInvalidStsurl");
+            String path = authority.getRawPath();
+            // Only a tenant segment is expected. AD FS and B2C paths select different identity-provider behavior.
+            if (!FEDAUTH_AUTHORITY_HOSTS.contains(authority.getHost().toLowerCase(Locale.ROOT))
+                    || !path.matches("/[A-Za-z0-9][A-Za-z0-9.-]*/?") || path.matches("(?i)/(adfs|tfp)/?")) {
+                throw new SQLServerException(SQLServerException.getErrString("R_FedAuthInfoInvalidStsurl"), null);
+            }
+
+            URI resource = parseHttpsUri(spn, "R_FedAuthInfoInvalidSpn");
+            // Match the SQL resource itself, not server DNS suffixes or arbitrary resources on the same host.
+            if (!FEDAUTH_SQL_RESOURCE_HOSTS.contains(resource.getHost().toLowerCase(Locale.ROOT))
+                    || !resource.getHost().equalsIgnoreCase(resource.getRawAuthority())
+                    || !(resource.getRawPath().isEmpty() || "/".equals(resource.getRawPath()))) {
+                throw new SQLServerException(SQLServerException.getErrString("R_FedAuthInfoInvalidSpn"), null);
+            }
+        }
+
+        private URI parseHttpsUri(String value, String errorKey) throws SQLServerException {
+            if (null != value) {
+                try {
+                    URI uri = new URI(value);
+                    if ("https".equalsIgnoreCase(uri.getScheme()) && null != uri.getHost()
+                            && null == uri.getRawUserInfo() && null == uri.getRawQuery() && null == uri.getRawFragment()
+                            && (-1 == uri.getPort() || 443 == uri.getPort())) {
+                        return uri;
+                    }
+                } catch (URISyntaxException e) {
+                    // Do not echo server-provided URI text through the exception message or its cause.
+                    throw new SQLServerException(SQLServerException.getErrString(errorKey), null);
+                }
+            }
+            throw new SQLServerException(SQLServerException.getErrString(errorKey), null);
+        }
 
         @Override
         public String toString() {
@@ -7096,6 +7144,9 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
         try (PerformanceLog.Scope fedAuthScope = PerformanceLog.createScope(PerformanceLog.perfLoggerConnection,
                 this, PerformanceActivity.TOKEN_ACQUISITION)) {
             try {
+                // Validate before callback construction, cache access, or any built-in token acquisition path.
+                fedAuthInfo.validate();
+
                 assert (null != activeConnectionProperties.getProperty(SQLServerDriverStringProperty.USER.toString())
                         && null != activeConnectionProperties
                                 .getProperty(SQLServerDriverStringProperty.PASSWORD.toString()))
