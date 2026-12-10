@@ -519,7 +519,11 @@ final class EnclaveSessionCache {
     void addEntry(String servername, String catalog, String attestationUrl, BaseAttestationRequest b,
             EnclaveSession e) {
         StringBuilder sb = new StringBuilder(servername).append(catalog).append(attestationUrl);
-        sessionCache.put(sb.toString(), new EnclaveCacheEntry(b, e));
+        addEntry(sb.toString(), b, e);
+    }
+
+    void addEntry(String key, BaseAttestationRequest b, EnclaveSession e) {
+        sessionCache.put(key, new EnclaveCacheEntry(b, e));
     }
 
     void removeEntry(EnclaveSession e) {
