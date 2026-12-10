@@ -2996,7 +2996,8 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
                     enclaveAttestationProtocol = sPropValue;
 
                     if (enclaveAttestationProtocol.equalsIgnoreCase(AttestationProtocol.HGS.toString())) {
-                        this.enclaveProvider = new SQLServerVSMEnclaveProvider();
+                        this.enclaveProvider = new SQLServerVSMEnclaveProvider(activeConnectionProperties.getProperty(
+                                SQLServerDriverStringProperty.ENCLAVE_ATTESTATION_SIGNING_CERTIFICATE.toString()));
                     } else if (enclaveAttestationProtocol.equalsIgnoreCase(AttestationProtocol.NONE.toString())) {
                         this.enclaveProvider = new SQLServerNoneEnclaveProvider();
                     } else if (enclaveAttestationProtocol.equalsIgnoreCase(AttestationProtocol.AAS.toString())) {

@@ -1294,6 +1294,28 @@ public interface ISQLServerDataSource extends javax.sql.CommonDataSource {
     void setEnclaveAttestationProtocol(String protocol);
 
     /**
+     * Returns the path to the independently provisioned HGS signing certificate bundle.
+     *
+     * @return the bundle path, or an empty string when HTTPS bootstrap is used
+     */
+    default String getEnclaveAttestationSigningCertificate() {
+        return "";
+    }
+
+    /**
+     * Sets the path to a PEM, DER, or PKCS#7 X.509 bundle containing approved HGS signing certificates.
+     * When set, only these certificates are used; no signing certificates are downloaded from HGS.
+     * HTTP HGS endpoints require this property. Bundle contents are loaded when a connection is created;
+     * replace connections after changing the bundle. This property applies only to the HGS protocol.
+     *
+     * @param certificatePath
+     *        path to an administrator-provisioned signing certificate bundle, or an empty string for HTTPS bootstrap
+     */
+    default void setEnclaveAttestationSigningCertificate(String certificatePath) {
+        throw new UnsupportedOperationException();
+    }
+
+    /**
      * Returns client certificate path for client certificate authentication.
      * 
      * @return Client certificate path.

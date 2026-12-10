@@ -664,6 +664,7 @@ enum SQLServerDriverStringProperty {
     COLUMN_ENCRYPTION("columnEncryptionSetting", ColumnEncryptionSetting.DISABLED.toString()),
     ENCLAVE_ATTESTATION_URL("enclaveAttestationUrl", ""),
     ENCLAVE_ATTESTATION_PROTOCOL("enclaveAttestationProtocol", ""),
+    ENCLAVE_ATTESTATION_SIGNING_CERTIFICATE("enclaveAttestationSigningCertificate", ""),
     KEY_STORE_AUTHENTICATION("keyStoreAuthentication", ""),
     KEY_STORE_SECRET("keyStoreSecret", ""),
     KEY_STORE_LOCATION("keyStoreLocation", ""),
@@ -900,6 +901,10 @@ public final class SQLServerDriver implements java.sql.Driver {
                     SQLServerDriverStringProperty.ENCLAVE_ATTESTATION_URL.getDefaultValue(), false, null),
             new SQLServerDriverPropertyInfo(SQLServerDriverStringProperty.ENCLAVE_ATTESTATION_PROTOCOL.toString(),
                     SQLServerDriverStringProperty.ENCLAVE_ATTESTATION_PROTOCOL.getDefaultValue(), false, null),
+            new SQLServerDriverPropertyInfo(
+                    SQLServerDriverStringProperty.ENCLAVE_ATTESTATION_SIGNING_CERTIFICATE.toString(),
+                    SQLServerDriverStringProperty.ENCLAVE_ATTESTATION_SIGNING_CERTIFICATE.getDefaultValue(), false,
+                    null),
             new SQLServerDriverPropertyInfo(SQLServerDriverStringProperty.DATABASE_NAME.toString(),
                     SQLServerDriverStringProperty.DATABASE_NAME.getDefaultValue(), false, null),
             new SQLServerDriverPropertyInfo(SQLServerDriverBooleanProperty.DISABLE_STATEMENT_POOLING.toString(),
