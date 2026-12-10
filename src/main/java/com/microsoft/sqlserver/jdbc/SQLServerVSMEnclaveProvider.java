@@ -7,9 +7,13 @@ package com.microsoft.sqlserver.jdbc;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.EOFException;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -30,6 +34,11 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.concurrent.ConcurrentHashMap;
+
+import com.google.gson.Strictness;
+import com.google.gson.stream.JsonReader;
+import com.google.gson.stream.JsonToken;
+import com.google.gson.stream.MalformedJsonException;
 
 
 /**
@@ -111,8 +120,7 @@ public class SQLServerVSMEnclaveProvider implements ISQLServerEnclaveProvider {
     private void validateAttestationResponse() throws SQLServerException {
         if (null != hgsResponse) {
             try {
-                byte[] attestationCerts = getAttestationCertificates();
-                hgsResponse.validateCert(attestationCerts);
+                getAttestationCertificates();
                 hgsResponse.validateStatementSignature();
                 hgsResponse.validateDHPublicKey();
             } catch (IOException | GeneralSecurityException e) {
@@ -123,7 +131,7 @@ public class SQLServerVSMEnclaveProvider implements ISQLServerEnclaveProvider {
 
     private static ConcurrentHashMap<String, X509CertificateEntry> certificateCache = new ConcurrentHashMap<>();
 
-    private byte[] getAttestationCertificates() throws IOException {
+    private byte[] getAttestationCertificates() throws IOException, SQLServerException {
         byte[] certData = null;
         X509CertificateEntry cacheEntry = certificateCache.get(attestationUrl);
         if (null != cacheEntry && !cacheEntry.expired()) {
@@ -135,18 +143,62 @@ public class SQLServerVSMEnclaveProvider implements ISQLServerEnclaveProvider {
         if (null == certData) {
             java.net.URL url = new java.net.URL(attestationUrl + "/attestationservice.svc/v2.0/signingCertificates/");
             java.net.URLConnection con = url.openConnection();
-            byte[] buff = new byte[con.getInputStream().available()];
-            con.getInputStream().read(buff, 0, buff.length);
-            String s = new String(buff);
-            // omit the square brackets that come with the JSON
-            String[] bytesString = s.substring(1, s.length() - 1).split(",");
-            certData = new byte[bytesString.length];
-            for (int i = 0; i < certData.length; i++) {
-                certData[i] = (byte) (Integer.parseInt(bytesString[i]));
+            try (InputStream in = con.getInputStream()) {
+                certData = readSigningCertificates(in);
             }
+            hgsResponse.validateCert(certData);
             certificateCache.put(attestationUrl, new X509CertificateEntry(certData));
+        } else {
+            hgsResponse.validateCert(certData);
         }
         return certData;
+    }
+
+    /**
+     * Reads the complete signing-certificate response and parses its JSON array of byte values.
+     */
+    static byte[] readSigningCertificates(InputStream in) throws IOException {
+        JsonReader reader = new JsonReader(new InputStreamReader(in, StandardCharsets.UTF_8));
+        reader.setStrictness(Strictness.STRICT);
+        ByteArrayOutputStream certificates = new ByteArrayOutputStream();
+        try {
+            if (JsonToken.BEGIN_ARRAY != reader.peek()) {
+                throw invalidSigningCertificates(null);
+            }
+            reader.beginArray();
+            while (reader.hasNext()) {
+                if (JsonToken.NUMBER != reader.peek()) {
+                    throw invalidSigningCertificates(null);
+                }
+                String number = reader.nextString();
+                if (number.isEmpty() || (number.length() > 1 && '0' == number.charAt(0))) {
+                    throw invalidSigningCertificates(null);
+                }
+                int value = 0;
+                for (int i = 0; i < number.length(); i++) {
+                    char digit = number.charAt(i);
+                    if (digit < '0' || digit > '9') {
+                        throw invalidSigningCertificates(null);
+                    }
+                    value = value * 10 + digit - '0';
+                    if (value > 0xFF) {
+                        throw invalidSigningCertificates(null);
+                    }
+                }
+                certificates.write(value);
+            }
+            reader.endArray();
+            if (0 == certificates.size() || JsonToken.END_DOCUMENT != reader.peek()) {
+                throw invalidSigningCertificates(null);
+            }
+        } catch (MalformedJsonException | EOFException e) {
+            throw invalidSigningCertificates(e);
+        }
+        return certificates.toByteArray();
+    }
+
+    private static IOException invalidSigningCertificates(Throwable cause) {
+        return new IOException(SQLServerException.getErrString("R_AttestationSigningCertificatesError"), cause);
     }
 
     private ArrayList<byte[]> describeParameterEncryption(SQLServerConnection connection, SQLServerStatement statement,

@@ -6,6 +6,7 @@ package com.microsoft.sqlserver.jdbc;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -15,6 +16,7 @@ import java.math.BigInteger;
 import java.sql.SQLException;
 import java.util.Properties;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Logger;
 import java.util.stream.Stream;
 
@@ -45,6 +47,24 @@ public class UtilTest {
         @Override
         public void run() {
         }
+    }
+
+    private static final AtomicBoolean UNASSIGNABLE_CLASS_INITIALIZED = new AtomicBoolean();
+
+    public static final class UnassignableClassWithInitializer {
+        static {
+            UNASSIGNABLE_CLASS_INITIALIZED.set(true);
+        }
+    }
+
+    @Test
+    public void testNewInstanceDoesNotInitializeUnassignableClass() {
+        Object[] msgArgs = { "trustManagerClass", TrustManager.class.getName() };
+
+        assertThrows(IllegalArgumentException.class, () -> Util.newInstance(TrustManager.class,
+                UnassignableClassWithInitializer.class.getName(), null, msgArgs));
+
+        assertFalse(UNASSIGNABLE_CLASS_INITIALIZED.get());
     }
 
     @Test
