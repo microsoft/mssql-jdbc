@@ -11,6 +11,7 @@ Follow this structured review process:
 
 ## 1. Understand the Change
 
+- Read `review-process.md` in full and apply its reviewer responsibilities and backwards-compatibility rules throughout this review.
 - Fetch the PR details: title, description, linked issue(s), and diff.
 - Read the PR description to understand the intent and scope of the change.
 - Check which files are modified and categorize them:

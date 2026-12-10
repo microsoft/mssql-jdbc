@@ -6,16 +6,16 @@ This document provides guidance for AI coding agents working with the mssql-jdbc
 
 ### Essential Context Files
 
-Before making changes, agents should be aware of:
+These files are not loaded automatically. Read the ones that apply to your task before starting it:
 
-| File | Purpose |
-|------|---------|
-| [README.md](README.md) | Project overview |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | Contribution guidelines |
-| [Coding_Guidelines.md](Coding_Guidelines.md) | Java coding standards |
-| [coding-best-practices.md](coding-best-practices.md) | Engineering best practices |
-| [review-process.md](review-process.md) | PR review requirements |
-| [.github/copilot-instructions.md](.github/copilot-instructions.md) | Copilot-specific instructions |
+| File | Purpose | Read before |
+|------|---------|-------------|
+| [README.md](README.md) | Project overview | Any task, if unfamiliar with the project |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Contribution guidelines | Opening a PR |
+| [Coding_Guidelines.md](Coding_Guidelines.md) | Java coding standards | Writing or reviewing Java code |
+| [coding-best-practices.md](coding-best-practices.md) | Engineering best practices | Writing or reviewing Java code |
+| [review-process.md](review-process.md) | PR review requirements | **Reviewing a PR (required)** |
+| [.github/copilot-instructions.md](.github/copilot-instructions.md) | Copilot-specific instructions | Loaded automatically |
 
 ### Detailed Technical Instructions
 
@@ -48,6 +48,14 @@ This repository provides reusable prompts in `.github/prompts/` for common maint
 | [generate-prompt.prompt.md](.github/prompts/generate-prompt.prompt.md) | Generate new Copilot prompt files for the project |
 | [generate-skill.prompt.md](.github/prompts/generate-skill.prompt.md) | Generate Copilot Agent Skills (SKILL.md) |
 
+## Skills
+
+Skills in `.github/skills/` are discovered automatically by agents that support them and are invoked when a task matches their description.
+
+| Skill | Purpose |
+|-------|---------|
+| [pr-review](.github/skills/pr-review/SKILL.md) | Required process for reviewing PRs; applies `review-process.md` and the `code-review` prompt checklist |
+
 ## Core Principles
 
 1. **Cross-Platform Compatibility**: Code must work on Windows, Linux, and macOS
@@ -69,6 +77,13 @@ This repository provides reusable prompts in `.github/prompts/` for common maint
 4. Implement the fix using patterns from `.github/instructions/patterns.instructions.md`
 5. Ensure all tests pass across JRE profiles
 6. Update Javadoc if behavior changes
+
+### Pull Request Review
+
+1. Use the `pr-review` skill (`.github/skills/pr-review/SKILL.md`)
+2. Read `review-process.md` and `.github/prompts/code-review.prompt.md` before forming findings
+3. Walk every applicable checklist section and verify claims against the code
+4. Present findings with `file:line` and concrete fixes
 
 ### Feature Implementation
 
