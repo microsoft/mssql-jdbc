@@ -111,7 +111,7 @@ Compile Time:
  - `com.azure:azure-security-keyvault-keys` : Microsoft Azure Client Library For KeyVault Keys (optional)
  - `com.azure:azure-identity` : Microsoft Azure Client Library For Identity (optional)
  - `org.bouncycastle:bcprov-jdk18on` : Bouncy Castle Provider for Always Encrypted with secure enclaves feature with JAVA 8 only (optional)
- - `com.google.code.gson:gson` : Gson for Always Encrypted with secure enclaves feature (optional)
+ - `com.google.code.gson:gson` : Gson 2.11.0 for Always Encrypted with AAS or VSM secure enclave attestation (optional for other driver features; required on the application classpath for AAS or VSM attestation)
 
 Test Time:
  - `junit:jar`   : For Unit Test cases.
