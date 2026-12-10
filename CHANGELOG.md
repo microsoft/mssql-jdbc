@@ -15,6 +15,10 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/)
 
 ### Changed
 
+- **Enhance Federated Authentication Metadata Validation**
+  - **What was changed**: Validate server-provided identity authorities and SQL resource audiences before token acquisition or access-token callbacks.
+  - **Impact**: Supported public and sovereign-cloud metadata is passed through unchanged. Unsupported authorities, authority paths, and non-SQL audiences now produce a driver error before authentication starts; custom endpoints outside the documented lists are not supported.
+
 - **Upgrade Azure SDK and Transitive Jackson Dependencies** [#3081](https://github.com/microsoft/mssql-jdbc/pull/3081)
   - **What was changed**: Upgraded `azure-security-keyvault-keys` to 4.11.3, `azure-identity` to 1.18.7, and `azure-core-http-netty` to 1.16.8, bringing in Jackson databind 2.18.11.
   - **Who benefits**: Applications using the optional Azure SDK integrations.

@@ -125,6 +125,16 @@ mvn dependency:tree
 ### Azure Key Vault and Azure Active Directory Authentication Dependencies
 Projects that require either of the two features need to explicitly declare the dependency in their pom file.
 
+For federated authentication, server-provided identity authorities and SQL resource audiences are validated before
+token acquisition or access-token callbacks. Supported authority hosts are `login.microsoftonline.com`,
+`login.windows.net`, `sts.windows.net`, `login.microsoftonline.us`, `login.usgovcloudapi.net`,
+`login.chinacloudapi.cn`, `login.partner.microsoftonline.cn`, and `login.microsoftonline.de`. Authorities must use
+HTTPS with a tenant-only path and the default HTTPS port; an explicit port 443 is also accepted. AD FS and B2C
+authority paths are not accepted. Supported SQL audiences are `https://database.windows.net`,
+`https://database.usgovcloudapi.net`, `https://database.chinacloudapi.cn`, and `https://database.cloudapi.de`,
+with or without a trailing slash. Accepted values and token scope construction are unchanged.
+Custom authorities and audiences outside these lists are not supported.
+
 ***For Example:*** If you are using *Azure Active Directory Authentication feature* then you need to declare the *azure-identity* dependency in your project's POM file. Please see the following snippet: 
 
 ```xml
