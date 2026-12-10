@@ -30,6 +30,7 @@ import java.security.interfaces.RSAPublicKey;
 import java.security.spec.ECGenParameterSpec;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.text.MessageFormat;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -148,6 +149,31 @@ class AASAttestationRetryTest {
                 assertEquals(version == ColumnEncryptionVersion.AE_V3, fixture.metadataCached());
             }
             fixture.assertNoPendingResponse();
+
+            fixture.respondWith(ResponseKind.VALID);
+            fixture.execute();
+            assertEquals(3, fixture.executions.get());
+            fixture.assertEstablishedSession();
+            fixture.assertNoPendingResponse();
+        }
+    }
+
+    @ParameterizedTest(name = "{0}/enclaveType={1}")
+    @MethodSource("versionsAndEnclaveTypes")
+    void unsupportedEnclaveTypeDoesNotEstablishSessionAndCanRecover(ColumnEncryptionVersion version,
+            int enclaveType) throws Exception {
+        try (Fixture fixture = new Fixture(version, enclaveType)) {
+            // Change only the selector; fixture setup already checked the signed DH material.
+            ByteBuffer.wrap(fixture.wireResponse).order(ByteOrder.LITTLE_ENDIAN).putInt(12, 3);
+
+            for (int attempt = 1; attempt <= 2; attempt++) {
+                SQLServerException error = assertThrows(SQLServerException.class, fixture::execute);
+                assertEquals(MessageFormat.format(SQLServerException.getErrString("R_enclaveTypeInvalid"), 3),
+                        error.getMessage());
+                fixture.assertNoSession();
+                fixture.assertNoPendingResponse();
+                assertEquals(attempt, fixture.executions.get());
+            }
 
             fixture.respondWith(ResponseKind.VALID);
             fixture.execute();

@@ -25,6 +25,7 @@ import java.security.cert.X509Certificate;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.text.MessageFormat;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -280,6 +281,12 @@ class AASAttestationResponse extends BaseAttestationResponse {
         this.identitySize = response.getInt();
         this.attestationTokenSize = response.getInt();
         this.enclaveType = response.getInt(); // 1 for VBS, 2 for SGX
+        // Every accepted type must select its nonce-dependent validation path.
+        if (this.enclaveType != EnclaveType.VBS.getValue() && this.enclaveType != EnclaveType.SGX.getValue()) {
+            MessageFormat form = new MessageFormat(SQLServerException.getErrString("R_enclaveTypeInvalid"));
+            Object[] msgArgs = {this.enclaveType};
+            SQLServerException.makeFromDriverError(null, this, form.format(msgArgs), "0", false);
+        }
 
         enclavePK = new byte[identitySize];
         attestationToken = new byte[attestationTokenSize];

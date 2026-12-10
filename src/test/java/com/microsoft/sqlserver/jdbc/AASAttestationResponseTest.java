@@ -6,6 +6,7 @@
 package com.microsoft.sqlserver.jdbc;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -20,6 +21,7 @@ import java.security.KeyPairGenerator;
 import java.security.PrivateKey;
 import java.security.Signature;
 import java.security.cert.X509Certificate;
+import java.text.MessageFormat;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.Date;
@@ -87,6 +89,29 @@ class AASAttestationResponseTest {
         AASAttestationResponse response = createResponse(2, createSignedToken(claims));
 
         assertDoesNotThrow(() -> response.validateToken(ATTESTATION_URL, NONCE));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 3, -1, Integer.MIN_VALUE, Integer.MAX_VALUE})
+    void unsupportedEnclaveTypesAreRejected(int enclaveType) throws Exception {
+        JsonObject claims = validClaims();
+        claims.addProperty("rp_data", Base64.getUrlEncoder().encodeToString(ENCLAVE_PUBLIC_KEY));
+        String token = createSignedToken(claims);
+
+        // A signed token with a different nonce must not be accepted under an unknown type.
+        SQLServerException exception = assertThrows(SQLServerException.class, () -> createResponse(enclaveType, token));
+        assertEquals(MessageFormat.format(SQLServerException.getErrString("R_enclaveTypeInvalid"), enclaveType),
+                exception.getMessage());
+    }
+
+    @Test
+    void unsupportedEnclaveTypeIsRejectedBeforeReadingPayload() {
+        byte[] header = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN).putInt(16).putInt(-1).putInt(-1)
+                .putInt(3).array();
+
+        SQLServerException exception = assertThrows(SQLServerException.class, () -> new AASAttestationResponse(header));
+        assertEquals(MessageFormat.format(SQLServerException.getErrString("R_enclaveTypeInvalid"), 3),
+                exception.getMessage());
     }
 
     @ParameterizedTest
