@@ -4093,6 +4093,9 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
                 while (true) {
                     clientConnectionId = null;
                     state = State.INITIALIZED;
+                    // Each login handshake must negotiate enhanced routing on its own. Any pending route was
+                    // already validated against the previous handshake's ack before reaching this point.
+                    serverSupportsEnhancedRouting = false;
 
                     try {
                         if (isDBMirroring && useFailoverHost) {
@@ -4104,24 +4107,14 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
                             currentConnectPlaceHolder = currentFOPlaceHolder;
                         } else {
                             if (routingInfo != null) {
-                                // If we received enhanced routing info (with database name) but the server
-                                // did not acknowledge the enhanced routing feature, discard the routing info
-                                // and fall through to connect to the current server instead.
-                                if (routingInfo.getDatabaseName() != null && !serverSupportsEnhancedRouting) {
-                                    if (connectionlogger.isLoggable(Level.WARNING)) {
-                                        connectionlogger.warning(toString()
-                                                + " Ignoring enhanced routing info because the server did not acknowledge the feature.");
-                                    }
-                                    routingInfo = null;
-                                } else {
-                                    if (loggerRedirection.isLoggable(Level.FINE)) {
-                                        loggerRedirection
-                                                .fine(toString() + " Connection open - redirecting to server and instance: "
-                                                        + routingInfo.getFullServerName());
-                                    }
-                                    currentPrimaryPlaceHolder = routingInfo;
-                                    routingInfo = null;
+                                // The preceding login response already validated this route.
+                                if (loggerRedirection.isLoggable(Level.FINE)) {
+                                    loggerRedirection
+                                            .fine(toString() + " Connection open - redirecting to server and instance: "
+                                                    + routingInfo.getFullServerName());
                                 }
+                                currentPrimaryPlaceHolder = routingInfo;
+                                routingInfo = null;
                             } else if (null == currentPrimaryPlaceHolder) {
                                 currentPrimaryPlaceHolder = primaryPermissionCheck(primary, primaryInstanceName,
                                         primaryPortNumber);
@@ -4164,6 +4157,9 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
                                 String msg = SQLServerException.getErrString("R_invalidRoutingInfo");
                                 terminate(SQLServerException.DRIVER_ERROR_UNSUPPORTED_CONFIG, msg);
                             }
+
+                            // Validate only after the complete response, since ENVCHANGE can precede FEATUREEXTACK.
+                            validateEnhancedRoutingAck();
 
                             noOfRedirections++;
 
@@ -4216,8 +4212,6 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
                             } else {
                                 // set isRoutedInCurrentAttempt to false for the next attempt
                                 isRoutedInCurrentAttempt = false;
-                                // Reset so the routed server must re-negotiate enhanced routing
-                                serverSupportsEnhancedRouting = false;
 
                                 continue;
                             }
@@ -4431,6 +4425,22 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
                 loginScope.setException(e);
                 throw e;
             }
+        }
+    }
+
+    /**
+     * Checks the pending route against the acknowledgement from the same completed login response.
+     * Legacy routing, which has no database name, does not require the enhanced routing acknowledgement.
+     */
+    void validateEnhancedRoutingAck() throws SQLServerException {
+        if (null != routingInfo && null != routingInfo.getDatabaseName() && !serverSupportsEnhancedRouting) {
+            if (connectionlogger.isLoggable(Level.WARNING)) {
+                connectionlogger.warning(toString()
+                        + " Received enhanced routing info but the server did not acknowledge the enhanced routing feature.");
+            }
+            routingInfo = null;
+            terminate(SQLServerException.DRIVER_ERROR_INVALID_TDS,
+                    SQLServerException.getErrString("R_enhancedRoutingNotAcknowledged"));
         }
     }
 
@@ -6661,11 +6671,10 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
             case ENVCHANGE_ROUTING:
             case ENVCHANGE_ENHANCED_ROUTING:
                 boolean isEnhancedRouting = (envchange == ENVCHANGE_ENHANCED_ROUTING); // Enhanced Routing includes database name in addition to server/port
-                if (isEnhancedRouting && !serverSupportsEnhancedRouting) {
-                    if (connectionlogger.isLoggable(Level.WARNING)) {
-                        connectionlogger.warning(toString() + " Received enhanced routing ENVCHANGE (type 21) but feature was not negotiated. "
-                                + "Routing info will be parsed but discarded by the login guard.");
-                    }
+                // The enhanced routing FEATUREEXTACK may follow this token in the same login response, so the
+                // ack is validated once the login response is fully processed.
+                if (isEnhancedRouting && connectionlogger.isLoggable(Level.FINER)) {
+                    connectionlogger.finer(toString() + " Received enhanced routing ENVCHANGE (type 21).");
                 }
                 int routingDataValueLength, routingProtocol, routingPortNumber, routingServerNameLength, routingDatabaseNameLength = -1;
                 routingDataValueLength = routingProtocol = routingPortNumber = routingServerNameLength = -1;

@@ -377,6 +377,7 @@ public final class SQLServerResource extends ListResourceBundle {
         {"R_FedAuthFeatureAckUnknownLibraryType", "Attempting to use unknown federated authentication library. Library ID: {0}."},
         {"R_enhancedRoutingFeatureAckContainsExtraData", "Enhanced routing feature extension ack should contain exactly 1 byte of data."},
         {"R_invalidEnhancedRoutingInfo", "Invalid enhanced routing information received."},
+        {"R_enhancedRoutingNotAcknowledged", "The server sent enhanced routing information but did not acknowledge the enhanced routing feature."},
         {"R_UnknownFeatureAck", "Unknown feature acknowledge is received."},
         {"R_SetAuthenticationWhenIntegratedSecurityTrue", "Cannot set \"Authentication\" with \"IntegratedSecurity\" set to \"true\"."},
         {"R_NtlmNoUserPasswordDomain", "\"User\" (or \"UserName\") and \"Password\" connection properties must be specified for NTLM authentication."},
