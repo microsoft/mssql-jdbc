@@ -11,10 +11,21 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.IOException;
+import java.io.OutputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.util.List;
 import java.util.Properties;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -98,7 +109,7 @@ public class EnhancedRoutingIntegrationTest {
 
         /**
          * Ack enhanced routing, inject ENVCHANGE 21, call login() via reflection.
-         * Verifies login() guard accepts routing and sets currentConnectPlaceHolder.
+         * Verifies login() follows the pending route and sets currentConnectPlaceHolder.
          */
         @Test
         @DisplayName("Enhanced routing acked — login() accepts routing to different server and database")
@@ -121,12 +132,12 @@ public class EnhancedRoutingIntegrationTest {
             TDSReader tdsReader = createTdsReaderWithEnvChange(conn, 21, routedServer, routedPort, routedDatabase);
             conn.processEnvChange(tdsReader);
 
-            // Invoke actual login() — the routing guard runs in production code
+            // Invoke actual login() — the pending route is consumed in production code
             ServerPortPlaceHolder routingTarget = invokeLoginAndGetRoutingTarget(conn);
 
             // login() accepted the routing — currentConnectPlaceHolder has the routed target
             assertNotNull(routingTarget,
-                    "login() guard must accept routingInfo when server acked enhanced routing");
+                    "login() must follow routingInfo when server acked enhanced routing");
             assertEquals(routedServer, routingTarget.getServerName(),
                     "Driver must reconnect to the routed server");
             assertEquals(routedPort, routingTarget.getPortNumber(),
@@ -136,7 +147,7 @@ public class EnhancedRoutingIntegrationTest {
 
             // routingInfo consumed by login()
             assertNull(getRoutingInfo(conn),
-                    "routingInfo must be consumed after login() guard accepts it");
+                    "routingInfo must be consumed after login() follows it");
         }
 
         @Test
@@ -199,56 +210,74 @@ public class EnhancedRoutingIntegrationTest {
                     "hostNameInCertificate must be updated to match routed server domain");
         }
 
-        /** No feature ack — login() guard discards routingInfo. */
+        /** ENVCHANGE 21 arrives before ACK=1 in the same login response — route is kept. */
         @Test
-        @DisplayName("No feature ack — login guard discards routing, original DB preserved")
+        @DisplayName("ENVCHANGE 21 before ACK=1 — route validated against the ack from the same response")
+        void testEnvChangeBeforeAckEnabled() throws Exception {
+            setupActiveConnectionProperties(conn);
+
+            TDSReader tdsReader = createTdsReaderWithEnvChange(conn, 21,
+                    "routed.database.windows.net", 1433, "RoutedDB");
+            conn.processEnvChange(tdsReader);
+            // The ack follows the ENVCHANGE and must still be applied while routingInfo is pending
+            invokeOnFeatureExtAck(conn, TDS.TDS_FEATURE_EXT_ENHANCEDROUTING, new byte[]{1});
+            assertTrue(conn.getServerSupportsEnhancedRouting());
+
+            conn.validateEnhancedRoutingAck();
+            ServerPortPlaceHolder routing = getRoutingInfo(conn);
+            assertNotNull(routing, "Acknowledged routing info must be kept");
+            assertEquals("RoutedDB", routing.getDatabaseName());
+        }
+
+        /** No feature ack - enhanced routing info is rejected after the response is complete. */
+        @Test
+        @DisplayName("No feature ack - enhanced routing fails with a fatal protocol error")
         void testServerDoesNotRouteNoAck() throws Exception {
             setupActiveConnectionProperties(conn);
-            Properties props = getActiveConnectionProperties(conn);
-            props.setProperty(SQLServerDriverStringProperty.DATABASE_NAME.toString(), "master");
-
-            // No feature ack — flag stays false (default)
             assertFalse(conn.getServerSupportsEnhancedRouting());
 
-            // Server sends ENVCHANGE 21 with routed DB
             TDSReader tdsReader = createTdsReaderWithEnvChange(conn, 21,
                     "routed.database.windows.net", 1433, "RoutedDB");
             conn.processEnvChange(tdsReader);
 
-            // Invoke actual login() via reflection — the routing guard runs in production code
-            ServerPortPlaceHolder routingTarget = invokeLoginAndGetRoutingTarget(conn);
-
-            // Guard discarded the routing — connection stays on original server
-            assertNull(routingTarget,
-                    "login() guard must discard routingInfo when server did not ack enhanced routing");
-            assertNull(getRoutingInfo(conn),
-                    "routingInfo field must be null after login() guard discards it");
+            SQLServerException e = assertThrows(SQLServerException.class, () -> conn.validateEnhancedRoutingAck());
+            assertTrue(e.getMessage().startsWith(SQLServerException.getErrString("R_enhancedRoutingNotAcknowledged")));
+            assertEquals(SQLServerException.DRIVER_ERROR_INVALID_TDS, e.getDriverErrorCode());
+            assertTrue(conn.isFatalError(e), "Unacknowledged enhanced routing must not be retried");
+            assertNull(getRoutingInfo(conn));
         }
 
-        /** Feature ack data[0]=0 (disabled) — login() guard discards routingInfo. */
+        /** ENVCHANGE 21 followed by ACK=0 is resolved after the response is complete. */
         @Test
-        @DisplayName("Feature ack disabled — login guard discards routing, original DB preserved")
+        @DisplayName("Feature ack disabled - enhanced routing fails with a fatal protocol error")
         void testServerDoesNotRouteDisabled() throws Exception {
             setupActiveConnectionProperties(conn);
-            Properties props = getActiveConnectionProperties(conn);
-            props.setProperty(SQLServerDriverStringProperty.DATABASE_NAME.toString(), "master");
 
-            // Server acks with data[0]=0 — explicitly disabled
+            TDSReader tdsReader = createTdsReaderWithEnvChange(conn, 21,
+                    "routed.database.windows.net", 1433, "RoutedDB");
+            conn.processEnvChange(tdsReader);
             invokeOnFeatureExtAck(conn, TDS.TDS_FEATURE_EXT_ENHANCEDROUTING, new byte[]{0});
             assertFalse(conn.getServerSupportsEnhancedRouting());
 
-            // Server sends ENVCHANGE 21
-            TDSReader tdsReader = createTdsReaderWithEnvChange(conn, 21,
-                    "routed.database.windows.net", 1433, "RoutedDB");
+            SQLServerException e = assertThrows(SQLServerException.class, () -> conn.validateEnhancedRoutingAck());
+            assertTrue(e.getMessage().startsWith(SQLServerException.getErrString("R_enhancedRoutingNotAcknowledged")));
+            assertEquals(SQLServerException.DRIVER_ERROR_INVALID_TDS, e.getDriverErrorCode());
+            assertTrue(conn.isFatalError(e));
+            assertNull(getRoutingInfo(conn));
+        }
+
+        /** Legacy ENVCHANGE 20 does not depend on the enhanced routing ack. */
+        @Test
+        @DisplayName("Legacy ENVCHANGE 20 without enhanced routing ack is not rejected")
+        void testLegacyRoutingNotValidatedAgainstAck() throws Exception {
+            setupActiveConnectionProperties(conn);
+
+            TDSReader tdsReader = createTdsReaderWithEnvChange(conn, 20,
+                    "routed.database.windows.net", 1433, null);
             conn.processEnvChange(tdsReader);
 
-            // Invoke actual login() via reflection — the routing guard runs in production code
-            ServerPortPlaceHolder routingTarget = invokeLoginAndGetRoutingTarget(conn);
-
-            assertNull(routingTarget,
-                    "login() guard must discard routingInfo when server disabled enhanced routing");
-            assertNull(getRoutingInfo(conn),
-                    "routingInfo field must be null after login() guard discards it");
+            conn.validateEnhancedRoutingAck();
+            assertNotNull(getRoutingInfo(conn));
         }
 
         // Helper methods
@@ -413,5 +442,264 @@ public class EnhancedRoutingIntegrationTest {
             packet.payloadLength = payload.length;
             return createTdsReader(conn, packet);
         }
+    }
+
+    private static final String LOOPBACK = "127.0.0.1";
+    private static final String ROUTED_DATABASE = "RoutedReplicaDB";
+
+    @Test
+    @DisplayName("ENVCHANGE 21 before ACK=1 in the same login response: client follows the route")
+    void testRouteFollowedWhenAckFollowsEnvChange() throws Exception {
+        try (MockTdsServer replica = new MockTdsServer(null, null);
+                MockTdsServer gateway = new MockTdsServer(replica, (byte) 1)) {
+            try (Connection c = DriverManager.getConnection(gateway.url())) {
+                SQLServerConnection conn = c.unwrap(SQLServerConnection.class);
+
+                assertEquals(1, gateway.logins.size(), "Gateway must receive exactly one login");
+                assertEquals(1, replica.logins.size(), "Client must follow the route to the replica");
+                assertEquals(ROUTED_DATABASE, replica.logins.get(0),
+                        "Redirected LOGIN7 must use the database from the routing ENVCHANGE");
+
+                // The replica does not acknowledge enhanced routing, so the gateway's ack must not be carried
+                // into the redirected login.
+                assertFalse(conn.getServerSupportsEnhancedRouting(),
+                        "Enhanced routing ack from the gateway must not be carried into the redirected login");
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("Redirected login re-negotiates enhanced routing with the routed server")
+    void testRoutedServerAckIsApplied() throws Exception {
+        try (MockTdsServer replica = new MockTdsServer(null, (byte) 1);
+                MockTdsServer gateway = new MockTdsServer(replica, (byte) 1)) {
+            try (Connection c = DriverManager.getConnection(gateway.url())) {
+                assertEquals(1, replica.logins.size());
+                assertTrue(c.unwrap(SQLServerConnection.class).getServerSupportsEnhancedRouting());
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("ENVCHANGE 21 with ACK=0: fail once without following the route")
+    void testRouteRejectedWhenAckDisabled() throws Exception {
+        try (MockTdsServer replica = new MockTdsServer(null, null);
+                MockTdsServer gateway = new MockTdsServer(replica, (byte) 0)) {
+            assertUnacknowledgedRouteFails(gateway, replica);
+        }
+    }
+
+    @Test
+    @DisplayName("ENVCHANGE 21 without ACK: fail once without following the route")
+    void testRouteRejectedWhenAckMissing() throws Exception {
+        try (MockTdsServer replica = new MockTdsServer(null, null);
+                MockTdsServer gateway = new MockTdsServer(replica, null)) {
+            assertUnacknowledgedRouteFails(gateway, replica);
+        }
+    }
+
+    private void assertUnacknowledgedRouteFails(MockTdsServer gateway, MockTdsServer replica) {
+        SQLException e = assertThrows(SQLException.class, () -> DriverManager.getConnection(gateway.url()));
+        assertTrue(e.getMessage().startsWith(SQLServerException.getErrString("R_enhancedRoutingNotAcknowledged")),
+                "Unexpected error: " + e.getMessage());
+        assertEquals(1, gateway.logins.size(), "Unacknowledged enhanced routing must not be retried");
+        assertEquals(0, replica.logins.size(), "Unacknowledged enhanced routing must not be followed");
+    }
+
+    /**
+     * Minimal TDS server. When {@code routeTo} is set it answers LOGIN7 with LOGINACK, ENVCHANGE 21 pointing at
+     * {@code routeTo}, then the optional enhanced routing FEATUREEXTACK. Otherwise it completes the login normally.
+     */
+    private static final class MockTdsServer implements AutoCloseable {
+        final List<String> logins = new CopyOnWriteArrayList<>();
+        private final ServerSocket serverSocket;
+        private final MockTdsServer routeTo;
+        private final Byte enhancedRoutingAck;
+        private final Thread acceptThread;
+
+        MockTdsServer(MockTdsServer routeTo, Byte enhancedRoutingAck) throws IOException {
+            this.routeTo = routeTo;
+            this.enhancedRoutingAck = enhancedRoutingAck;
+            this.serverSocket = new ServerSocket(0, 50, InetAddress.getByName(LOOPBACK));
+            this.acceptThread = new Thread(this::acceptLoop, "MockTdsServer-" + port());
+            this.acceptThread.setDaemon(true);
+            this.acceptThread.start();
+        }
+
+        int port() {
+            return serverSocket.getLocalPort();
+        }
+
+        String url() {
+            return "jdbc:sqlserver://" + LOOPBACK + ":" + port()
+                    + ";encrypt=false;user=testUser;password=testPassword;databaseName=master;loginTimeout=15";
+        }
+
+        private void acceptLoop() {
+            while (!serverSocket.isClosed()) {
+                try {
+                    Socket s = serverSocket.accept();
+                    Thread t = new Thread(() -> handle(s), "MockTdsSession-" + port());
+                    t.setDaemon(true);
+                    t.start();
+                } catch (IOException e) {
+                    return;
+                }
+            }
+        }
+
+        private void handle(Socket socket) {
+            try (Socket s = socket; DataInputStream in = new DataInputStream(s.getInputStream());
+                    OutputStream out = s.getOutputStream()) {
+                while (true) {
+                    int[] type = new int[1];
+                    byte[] message = readMessage(in, type);
+                    switch (type[0]) {
+                        case TDS.PKT_PRELOGIN:
+                            writePacket(out, preloginResponse());
+                            break;
+                        case TDS.PKT_LOGON70:
+                            logins.add(readLogin7Database(message));
+                            writePacket(out, loginResponse());
+                            if (null != routeTo) {
+                                return; // the gateway closes the connection after routing
+                            }
+                            break;
+                        default:
+                            writePacket(out, done());
+                            break;
+                    }
+                }
+            } catch (IOException e) {
+                // client disconnected
+            }
+        }
+
+        private byte[] loginResponse() {
+            ByteArrayOutputStream b = new ByteArrayOutputStream();
+            writeLoginAck(b);
+            if (null != routeTo) {
+                writeEnhancedRoutingEnvChange(b, routeTo.port(), ROUTED_DATABASE);
+            }
+            if (null != enhancedRoutingAck) {
+                b.write(TDS.TDS_FEATURE_EXTENSION_ACK);
+                b.write(TDS.TDS_FEATURE_EXT_ENHANCEDROUTING);
+                writeIntLE(b, 1);
+                b.write(enhancedRoutingAck);
+                b.write(TDS.FEATURE_EXT_TERMINATOR);
+            }
+            write(b, done());
+            return b.toByteArray();
+        }
+
+        @Override
+        public void close() throws IOException {
+            serverSocket.close();
+        }
+    }
+
+    private static byte[] readMessage(DataInputStream in, int[] type) throws IOException {
+        ByteArrayOutputStream payload = new ByteArrayOutputStream();
+        while (true) {
+            byte[] header = new byte[8];
+            in.readFully(header);
+            type[0] = header[0] & 0xFF;
+            int length = ((header[2] & 0xFF) << 8) | (header[3] & 0xFF);
+            byte[] body = new byte[length - 8];
+            in.readFully(body);
+            write(payload, body);
+            if ((header[1] & TDS.STATUS_BIT_EOM) != 0) {
+                return payload.toByteArray();
+            }
+        }
+    }
+
+    private static String readLogin7Database(byte[] login7) {
+        int ib = readUShortLE(login7, 68);
+        int cch = readUShortLE(login7, 70);
+        return new String(login7, ib, cch * 2, StandardCharsets.UTF_16LE);
+    }
+
+    private static void writePacket(OutputStream out, byte[] payload) throws IOException {
+        int length = payload.length + 8;
+        byte[] packet = new byte[length];
+        packet[0] = TDS.PKT_REPLY;
+        packet[1] = TDS.STATUS_BIT_EOM;
+        packet[2] = (byte) (length >> 8);
+        packet[3] = (byte) length;
+        packet[6] = 1;
+        System.arraycopy(payload, 0, packet, 8, payload.length);
+        out.write(packet);
+        out.flush();
+    }
+
+    private static byte[] preloginResponse() {
+        // VERSION and ENCRYPTION options followed by the terminator; offsets are relative to the payload start.
+        return new byte[] {TDS.B_PRELOGIN_OPTION_VERSION, 0, 11, 0, 6, TDS.B_PRELOGIN_OPTION_ENCRYPTION, 0, 17, 0, 1,
+                TDS.B_PRELOGIN_OPTION_TERMINATOR, 16, 0, 0, 0, 0, 0, TDS.ENCRYPT_NOT_SUP};
+    }
+
+    private static void writeLoginAck(ByteArrayOutputStream b) {
+        byte[] progName = "MockTds".getBytes(StandardCharsets.UTF_16LE);
+        int length = 1 + 4 + 1 + progName.length + 4;
+        b.write(TDS.TDS_LOGIN_ACK);
+        writeUShortLE(b, length);
+        b.write(1); // interface: SQL
+        b.write(0x74); // TDS 7.4, big-endian
+        b.write(0x00);
+        b.write(0x00);
+        b.write(0x04);
+        b.write(progName.length / 2);
+        write(b, progName);
+        b.write(16); // major
+        b.write(0); // minor
+        b.write(0); // build hi
+        b.write(1); // build lo
+    }
+
+    private static void writeEnhancedRoutingEnvChange(ByteArrayOutputStream b, int port, String database) {
+        byte[] server = LOOPBACK.getBytes(StandardCharsets.UTF_16LE);
+        byte[] db = database.getBytes(StandardCharsets.UTF_16LE);
+        int routingDataLength = 1 + 2 + 2 + server.length + 2 + db.length;
+        int envValueLength = 1 + 2 + routingDataLength + 2;
+        b.write(TDS.TDS_ENV_CHG);
+        writeUShortLE(b, envValueLength);
+        b.write(21); // ENVCHANGE enhanced routing
+        writeUShortLE(b, routingDataLength);
+        b.write(0); // protocol TCP
+        writeUShortLE(b, port);
+        writeUShortLE(b, LOOPBACK.length());
+        write(b, server);
+        writeUShortLE(b, database.length());
+        write(b, db);
+        writeUShortLE(b, 0); // old value
+    }
+
+    private static byte[] done() {
+        ByteArrayOutputStream b = new ByteArrayOutputStream();
+        b.write(TDS.TDS_DONE);
+        writeUShortLE(b, 0); // status
+        writeUShortLE(b, 0); // curcmd
+        writeIntLE(b, 0); // row count (8 bytes)
+        writeIntLE(b, 0);
+        return b.toByteArray();
+    }
+
+    private static void writeUShortLE(ByteArrayOutputStream b, int v) {
+        b.write(v & 0xFF);
+        b.write((v >> 8) & 0xFF);
+    }
+
+    private static void writeIntLE(ByteArrayOutputStream b, int v) {
+        writeUShortLE(b, v & 0xFFFF);
+        writeUShortLE(b, (v >> 16) & 0xFFFF);
+    }
+
+    private static int readUShortLE(byte[] a, int offset) {
+        return (a[offset] & 0xFF) | ((a[offset + 1] & 0xFF) << 8);
+    }
+
+    private static void write(ByteArrayOutputStream b, byte[] bytes) {
+        b.write(bytes, 0, bytes.length);
     }
 }
