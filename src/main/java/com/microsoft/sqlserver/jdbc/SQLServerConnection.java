@@ -3904,8 +3904,11 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
             }
 
             state = State.OPENED;
-            setSessionProperties(false);
-            
+            // Recovery restores the current session state; do not overwrite it with login defaults.
+            if (!sessionRecovery.isReconnectRunning()) {
+                setSessionProperties(false);
+            }
+
             // Socket timeout is bounded by loginTimeout during the login phase.
             // Reset socket timeout back to the original value.
             tdsChannel.resetTcpSocketTimeout();
