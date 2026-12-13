@@ -1474,14 +1474,9 @@ public final class SQLServerDriver implements java.sql.Driver {
             }
         }
 
-        // Merge connectProperties (from URL) and supplied properties from user.
-        Properties connectProperties = parseAndMergeProperties(url, suppliedProperties);
-        if (connectProperties != null) {
+        if (url == null || url.startsWith("jdbc:sqlserver://")) {
             result = DriverJDBCVersion.getSQLServerConnection(toString());
-            // if (connectProperties.getProperty(SQLServerDriverStringProperty.APPLICATION_NAME.toString()) == null) {
-            //     connectProperties.setProperty(SQLServerDriverStringProperty.APPLICATION_NAME.toString(), SQLServerDriver.constructedAppName);
-            // }   
-            result.connect(connectProperties, null);
+            result = (SQLServerConnection) result.connect(url, suppliedProperties, this);
         }
         if (loggerExternal.isLoggable(Level.FINER)) {
             loggerExternal.exiting(getClassNameLogging(), "connect", result);
@@ -1489,7 +1484,7 @@ public final class SQLServerDriver implements java.sql.Driver {
         return result;
     }
 
-    private Properties parseAndMergeProperties(String url, Properties suppliedProperties) throws SQLServerException {
+    Properties parseAndMergeProperties(String url, Properties suppliedProperties) throws SQLServerException {
         if (url == null) {
             throw new SQLServerException(null, SQLServerException.getErrString("R_nullConnection"), null, 0, false);
         }
