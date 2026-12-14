@@ -26,7 +26,6 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.locks.ReentrantLock;
 
 import com.microsoft.sqlserver.jdbc.PerformanceActivity;
 import com.microsoft.sqlserver.jdbc.PerformanceLogCallback;
@@ -177,12 +176,7 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
         toStop.addAll(registries.values());
         registries.clear();
         for (Registry current : toStop) {
-            current.admission.lock();
-            try {
-                current.closed = true;
-            } finally {
-                current.admission.unlock();
-            }
+            current.closed = true;
             current.worker.interrupt();
         }
     }
@@ -268,6 +262,9 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
             if (owner.closed || event == null) {
                 return;
             }
+            if (options.level == 0 && event.getType() == PerformanceLogEvent.Type.START) {
+                return; // Level 0 only aggregates metrics from END events.
+            }
             try {
                 long epoch = owner.lossEpoch.get();
                 PerformanceLogEvent projected = event.withoutException();
@@ -303,7 +300,6 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
     private static final class Registry implements Runnable {
         final ConcurrentLinkedQueue<Runnable> queue = new ConcurrentLinkedQueue<>();
         final AtomicInteger queued = new AtomicInteger();
-        final ReentrantLock admission = new ReentrantLock();
         final AtomicLong lossEpoch = new AtomicLong();
         // Only the ingestion worker reads/writes the registry, SDK references and buffered trees.
         final Map<Key, Pipeline> endpoints = new LinkedHashMap<>();
@@ -362,25 +358,28 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
         }
 
         boolean offer(Runnable message) {
-            // Producers never wait, and shutdown cannot race a reservation or leave uncounted queued work.
-            if (!admission.tryLock()) {
-                lossEpoch.incrementAndGet();
+            // Producers never wait or lock: a CAS reserves capacity, so contention alone never drops an event.
+            if (closed) {
                 return false;
             }
-            try {
-                if (closed) {
-                    return false;
-                }
-                if (queued.get() >= queueCapacity) {
+            int current;
+            do {
+                current = queued.get();
+                if (current >= queueCapacity) {
                     lossEpoch.incrementAndGet();
                     return false;
                 }
-                queued.incrementAndGet();
-                queue.offer(message);
-                return true;
-            } finally {
-                admission.unlock();
+            } while (!queued.compareAndSet(current, current + 1));
+            queue.offer(message);
+            if (closed) {
+                // Shutdown raced this reservation. Either the worker's final drain saw the message and released it,
+                // or this producer withdraws it here; no queued work or count survives close.
+                if (queue.remove(message)) {
+                    queued.decrementAndGet();
+                }
+                return false;
             }
+            return true;
         }
 
         @Override
@@ -409,13 +408,9 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
                     }
                 }
             } finally {
-                admission.lock();
-                try {
-                    closed = true;
-                    queue.clear();
-                    queued.set(0);
-                } finally {
-                    admission.unlock();
+                closed = true;
+                while (queue.poll() != null) {
+                    queued.decrementAndGet();
                 }
                 trees.clear();
                 for (Pipeline pipeline : endpoints.values()) {

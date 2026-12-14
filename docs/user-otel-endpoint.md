@@ -273,7 +273,7 @@ Current implementation bounds are fixed, not connection options:
 
 | Resource | Bound/behavior |
 | --- | --- |
-| Shared ingestion queue | `otelQueueCapacity` queued tasks (`8192` by default); admission also drops immediately on lock contention. |
+| Shared ingestion queue | `otelQueueCapacity` queued tasks (`8192` by default); admission reserves capacity with a lock-free compare-and-set, so producers never block and drop only when the queue is full or closed. |
 | Shared transport registry | `32` endpoint/callback/class-loader/metric-interval keys; a new key is declined at capacity without evicting an active transport. |
 | Pending span trees | `256` across the registry. |
 | One pending tree | Up to `512` START entries and `512` END entries (at most `512` spans); malformed/incomplete/oversized trees are dropped whole. |
