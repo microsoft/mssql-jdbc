@@ -58,6 +58,18 @@ final class PerformanceActivityMetrics {
     private static final int SLOTS = 1 + OUTCOMES.length + RETRY_REASONS.length;
     private static final AtomicReferenceArray<Attributes> ATTRIBUTES = new AtomicReferenceArray<>(
             PerformanceActivity.values().length * VARIANTS * SLOTS);
+    // Whether each activity (by ordinal) maps to a "statement." metric activity name.
+    private static final boolean[] STATEMENT_ACTIVITIES = statementActivities();
+
+    private static boolean[] statementActivities() {
+        PerformanceActivity[] all = PerformanceActivity.values();
+        boolean[] result = new boolean[all.length];
+        for (PerformanceActivity value : all) {
+            String name = activity(value);
+            result[value.ordinal()] = name != null && name.startsWith("statement.");
+        }
+        return result;
+    }
 
     private final LongCounter operations;
     private final DoubleHistogram durations;
@@ -86,7 +98,7 @@ final class PerformanceActivityMetrics {
             return;
         }
         // IDs may be unavailable, and callback thread-local metadata is absent on asynchronous routes.
-        boolean statement = activity.startsWith("statement.");
+        boolean statement = STATEMENT_ACTIVITIES[event.getActivity().ordinal()];
         Map<String, Object> values = event.getAttributes();
         int variant;
         if (statement) {

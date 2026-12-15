@@ -987,6 +987,45 @@ class UserEndpointTelemetryTest {
         }
     }
 
+    @Test
+    void cachedPipelineIsReResolvedAfterIdleExpiry() throws Exception {
+        try (Collector collector = new Collector()) {
+            PerformanceLogCallback callback = provider().create(collector.options(0));
+            Object owner = field(callback, "owner");
+            Object options = field(callback, "options");
+            tree(callback, 1, true, false, 100);
+            flush();
+            Object first = field(options, "pipeline");
+            assertNotNull(first);
+            CountDownLatch expired = new CountDownLatch(1);
+            assertTrue(offer(owner, () -> {
+                try {
+                    java.lang.reflect.Field lastUsed = first.getClass().getDeclaredField("lastUsed");
+                    lastUsed.setAccessible(true);
+                    lastUsed.setLong(first, System.nanoTime() - TimeUnit.MINUTES.toNanos(10));
+                    java.lang.reflect.Method expire = owner.getClass().getDeclaredMethod("expire");
+                    expire.setAccessible(true);
+                    expire.invoke(owner);
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                } finally {
+                    expired.countDown();
+                }
+            }));
+            assertTrue(expired.await(5, TimeUnit.SECONDS));
+            flush();
+            assertEquals(Boolean.TRUE, field(first, "closed"));
+            tree(callback, 2, true, false, 100);
+            flush();
+            Object second = field(options, "pipeline");
+            assertNotNull(second);
+            assertNotSame(first, second);
+            assertEquals(Boolean.FALSE, field(second, "closed"));
+            assertTrue(((Map<?, ?>) field(owner, "endpoints")).containsValue(second));
+            assertTrue(collector.body("/v1/metrics").contains("db.client.operation.count"));
+        }
+    }
+
     private static Object field(Object target, String name) throws Exception {
         java.lang.reflect.Field field = target.getClass().getDeclaredField(name);
         field.setAccessible(true);

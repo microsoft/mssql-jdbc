@@ -81,6 +81,7 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
     private static final int MAX_TREES = 256;
     private static final int MAX_TREE_EVENTS = 512;
     private static final long IDLE_NANOS = TimeUnit.MINUTES.toNanos(5);
+    private static final int TICK_EVENTS = 256;
     private static final long TREE_NANOS = TimeUnit.MINUTES.toNanos(1);
     private static final Duration EXPORT_TIMEOUT = Duration.ofSeconds(3);
     private static final AtomicLong ROUTES = new AtomicLong();
@@ -188,6 +189,8 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
         final UserOtelSpanAttributeFilters spanAttributeFilters;
         final boolean failOnError;
         final int queueCapacity;
+        // Ingestion-worker only: pipeline cached per route; re-resolved after expire() closes it.
+        Pipeline pipeline;
 
         Options(Properties options) {
             ClassLoader loader = Thread.currentThread().getContextClassLoader();
@@ -267,20 +270,25 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
             }
             try {
                 long epoch = owner.lossEpoch.get();
+                if (options.level == 0) {
+                    // Level 0 only aggregates metrics: no span tree, parent context or query text is ever used.
+                    owner.offer(new Ingest(owner, options, event.withoutException(), SpanContext.getInvalid(), null,
+                            epoch));
+                    return;
+                }
                 PerformanceLogEvent projected = event.withoutException();
                 if (projected.getAttributes().containsKey("db.query.text")) {
                     // This API only replaces nonempty text. Overwrite untrusted enrichment before queueing;
                     // the placeholder is always removed before span policy and never represents captured SQL.
                     projected = projected.withMaskedQueryText("?");
                 }
-                PerformanceLogEvent snapshot = projected;
-                String maskedSql = options.level != 0 && event.getType() == PerformanceLogEvent.Type.END
-                        && event.getParentScopeId() == 0 && event.getScopeId() == event.getRootScopeId() && event
-                                .getActivity() == PerformanceActivity.STATEMENT_INVOCATION ? SqlStatementSanitizer
-                                        .mask(getCurrentUserSql()) : null;
+                String maskedSql = event.getType() == PerformanceLogEvent.Type.END && event.getParentScopeId() == 0
+                        && event.getScopeId() == event.getRootScopeId()
+                        && event.getActivity() == PerformanceActivity.STATEMENT_INVOCATION ? SqlStatementSanitizer
+                                .mask(getCurrentUserSql()) : null;
                 boolean rootStart = event.getParentScopeId() == 0 && event.getType() == PerformanceLogEvent.Type.START;
                 SpanContext parent = rootStart ? Span.current().getSpanContext() : SpanContext.getInvalid();
-                owner.offer(() -> owner.accept(options, snapshot, parent, maskedSql, epoch));
+                owner.offer(new Ingest(owner, options, projected, parent, maskedSql, epoch));
             } catch (Throwable e) {
                 TelemetryFailureLogger.rethrowFatal(e);
                 owner.lossEpoch.incrementAndGet();
@@ -297,6 +305,31 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
                 Exception exception) {}
     }
 
+    // One immutable ingestion message per event; it never retains caller Context, baggage or exceptions.
+    private static final class Ingest implements Runnable {
+        final Registry owner;
+        final Options options;
+        final PerformanceLogEvent event;
+        final SpanContext parent;
+        final String maskedSql;
+        final long epoch;
+
+        Ingest(Registry owner, Options options, PerformanceLogEvent event, SpanContext parent, String maskedSql,
+                long epoch) {
+            this.owner = owner;
+            this.options = options;
+            this.event = event;
+            this.parent = parent;
+            this.maskedSql = maskedSql;
+            this.epoch = epoch;
+        }
+
+        @Override
+        public void run() {
+            owner.accept(options, event, parent, maskedSql, epoch);
+        }
+    }
+
     private static final class Registry implements Runnable {
         final ConcurrentLinkedQueue<Runnable> queue = new ConcurrentLinkedQueue<>();
         final AtomicInteger queued = new AtomicInteger();
@@ -307,6 +340,9 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
         final Thread worker;
         volatile boolean closed;
         long observedEpoch;
+        // Coarse worker clock for pipeline idleness, refreshed every TICK_EVENTS messages and when idle.
+        long tick = System.nanoTime();
+        int untilTick;
         final int queueCapacity;
 
         Registry(int queueCapacity) {
@@ -389,6 +425,10 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
                     Runnable next = queue.poll();
                     if (next != null) {
                         queued.decrementAndGet();
+                        if (--untilTick <= 0) {
+                            tick = System.nanoTime();
+                            untilTick = TICK_EVENTS;
+                        }
                         try {
                             next.run();
                         } catch (Throwable e) {
@@ -421,7 +461,13 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
         }
 
         void accept(Options options, PerformanceLogEvent event, SpanContext parent, String maskedSql, long epoch) {
-            Pipeline pipeline = pipeline(options);
+            Pipeline pipeline = options.pipeline;
+            if (pipeline == null || pipeline.closed) {
+                pipeline = pipeline(options);
+                options.pipeline = pipeline;
+            } else {
+                pipeline.lastUsed = tick;
+            }
             if (event.getType() == PerformanceLogEvent.Type.END) {
                 pipeline.metrics(event);
             }
@@ -480,6 +526,8 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
 
         void expire() {
             long now = System.nanoTime();
+            tick = now;
+            untilTick = TICK_EVENTS;
             trees.values().removeIf(tree -> now - tree.created > TREE_NANOS);
             Iterator<Pipeline> iterator = endpoints.values().iterator();
             while (iterator.hasNext()) {
@@ -514,6 +562,7 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
         final PerformanceActivityMetrics performanceMetrics;
         final SafeMetrics metricDelivery;
         long lastUsed = System.nanoTime();
+        boolean closed;
 
         Pipeline(Key key) {
             Properties options = new Properties();
@@ -720,6 +769,7 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
         }
 
         void close() {
+            closed = true;
             cleanup("configuration cleanup", configuration::close);
             cleanup("export worker cleanup", exports::close);
             cleanup("trace SDK cleanup", traces::shutdown);
