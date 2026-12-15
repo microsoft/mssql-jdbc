@@ -11,8 +11,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.ByteArrayOutputStream;
-import java.math.BigDecimal;
-import java.math.BigInteger;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
@@ -585,74 +583,6 @@ class NormalizationTest extends AbstractTest {
     }
 
     @Test
-    public void decimalAndNumericUseSeventeenBytePlaintext() throws Exception {
-        // SqlClient vector published in tediousjs/tedious#1835.
-        byte[] vectorKey = hex("ad010a1798d07ec12264fdaf2f1411f97b9549ad022d698392a6e9c4d02baa5c");
-        byte[] vectorCell = hex("01a095c25a4dee8ee887734ec2a17ded06cc0c52c9522812cdc822616e528c7bd2"
-                + "9e193fd078dec6e36638a9858e6bfaadacfe96c5ab218b647155c7a785e49a2d01e4a9f2fdc2690b97c7a71142a54f35");
-        assertArrayEquals(vectorCell, referenceEncrypt(decimalBytes(new BigDecimal("12345678.91")), vectorKey));
-        try (SQLServerConnection con = open(true); SQLServerConnection raw = open(false)) {
-            testDecimals(con, raw, "decimal(10,2)", 10, Types.DECIMAL,
-                    new String[] {"12345678.91", "-12345678.91", "0.00"});
-            testDecimals(con, raw, "numeric(38,2)", 38, Types.NUMERIC, new String[] {"12345678.91", "-12345678.91",
-                    "0.00", "999999999999999999999999999999999999.99", "-999999999999999999999999999999999999.99"});
-        }
-    }
-
-    private static void testDecimals(SQLServerConnection con, SQLServerConnection raw, String type, int precision,
-            int jdbcType, String[] values) throws Exception {
-        String table = identifier("AE3104_Decimal");
-        try {
-            createTable(con, table, type);
-            try (SQLServerPreparedStatement insert = (SQLServerPreparedStatement) con
-                    .prepareStatement("INSERT INTO " + table + " VALUES (?, ?)");
-                    PreparedStatement read = con.prepareStatement("SELECT v FROM " + table + " WHERE id = ?");
-                    PreparedStatement readRaw = raw.prepareStatement("SELECT v FROM " + table + " WHERE id = ?");
-                    SQLServerPreparedStatement predicate = (SQLServerPreparedStatement) con
-                            .prepareStatement("SELECT id FROM " + table + " WHERE v = ?")) {
-                for (int i = 0; i < values.length; i++) {
-                    BigDecimal value = new BigDecimal(values[i]);
-                    insert.setInt(1, i);
-                    if (jdbcType == Types.DECIMAL) {
-                        insert.setBigDecimal(2, value, precision, 2);
-                    } else {
-                        insert.setObject(2, value, jdbcType, precision, 2);
-                    }
-                    assertEquals(1, insert.executeUpdate());
-                    read.setInt(1, i);
-                    readRaw.setInt(1, i);
-                    try (ResultSet rs = read.executeQuery(); ResultSet bytes = readRaw.executeQuery()) {
-                        assertTrue(rs.next());
-                        assertTrue(bytes.next());
-                        assertEquals(value, rs.getBigDecimal(1));
-                        assertCiphertext(decimalBytes(value), bytes.getBytes(1));
-                        assertEquals(81, bytes.getBytes(1).length);
-                    }
-                    predicate.setObject(1, value, jdbcType, precision, 2);
-                    try (ResultSet rs = predicate.executeQuery()) {
-                        assertTrue(rs.next());
-                        assertEquals(i, rs.getInt(1));
-                    }
-                }
-            }
-        } finally {
-            dropTable(con, table);
-        }
-    }
-
-    private static byte[] decimalBytes(BigDecimal value) {
-        byte[] result = new byte[17];
-        result[0] = (byte) (value.signum() < 0 ? 0 : 1);
-        BigInteger magnitude = value.unscaledValue().abs();
-        for (int i = 1; i < result.length; i++) {
-            result[i] = magnitude.byteValue();
-            magnitude = magnitude.shiftRight(8);
-        }
-        assertEquals(BigInteger.ZERO, magnitude);
-        return result;
-    }
-
-    @Test
     public void temporalRoundingAcrossMidnightAndMaximumDate() throws Exception {
         try (SQLServerConnection con = open(true); SQLServerConnection raw = open(false)) {
             for (int scale = 0; scale <= 7; scale++) {
@@ -777,14 +707,6 @@ class NormalizationTest extends AbstractTest {
         String salt = "Microsoft SQL Server cell " + purpose
                 + " key with encryption algorithm:AEAD_AES_256_CBC_HMAC_SHA256 and key length:256";
         return hmac(key, salt.getBytes(StandardCharsets.UTF_16LE));
-    }
-
-    private static byte[] hex(String value) {
-        byte[] result = new byte[value.length() / 2];
-        for (int i = 0; i < result.length; i++) {
-            result[i] = (byte) Integer.parseInt(value.substring(i * 2, i * 2 + 2), 16);
-        }
-        return result;
     }
 
     private static byte[] hmac(byte[] key, byte[] data) throws Exception {

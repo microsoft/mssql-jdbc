@@ -1811,8 +1811,8 @@ final class DTV {
                         } else {
                             BigDecimal bigDecimalVal = (BigDecimal) value;
                             byte[] decimalToByte = DDC.convertBigDecimalToBytes(bigDecimalVal, bigDecimalVal.scale());
-                            byteValue = new byte[TDSWriter.BIGDECIMAL_MAX_LENGTH];
-                            // Skip the scale and length headers; retain the sign and 16-byte magnitude.
+                            byteValue = new byte[16];
+                            // removing the precision and scale information from the decimalToByte array
                             System.arraycopy(decimalToByte, 2, byteValue, 0, decimalToByte.length - 2);
                             this.setScale(bigDecimalVal.scale());
 

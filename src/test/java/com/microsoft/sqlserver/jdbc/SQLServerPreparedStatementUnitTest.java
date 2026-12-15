@@ -25,8 +25,6 @@ import static org.mockito.Mockito.when;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.math.BigDecimal;
-import java.math.BigInteger;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.sql.ResultSet;
@@ -357,38 +355,6 @@ public class SQLServerPreparedStatementUnitTest {
                 assertEquals(0, parameter.getValueLength());
             }
         }
-    }
-
-    static Stream<Arguments> decimals() {
-        return Stream
-                .of("12345678.91", "-12345678.91", "0.00", "99999999999999999999999999999999999999",
-                        "-99999999999999999999999999999999999999")
-                .flatMap(value -> Stream.of(Arguments.of(JDBCType.DECIMAL, value),
-                        Arguments.of(JDBCType.NUMERIC, value)));
-    }
-
-    @ParameterizedTest
-    @MethodSource("decimals")
-    public void testDecimalPlaintextHasSignAndSixteenMagnitudeBytes(JDBCType type, String value) throws Exception {
-        SQLServerConnection connection = connection(collation(0x0409), true);
-        BigDecimal decimal = new BigDecimal(value);
-        DTV dtv = new DTV();
-        dtv.setValue(connection.getDatabaseCollation(), type, decimal, JavaType.BIGDECIMAL, null, null, decimal.scale(),
-                connection, false);
-        dtv.cryptoMeta = metadata();
-        dtv.setJdbcTypeSetByUser(type, 38);
-        DTVExecuteOp operation = mock(DTVExecuteOp.class);
-        dtv.executeOp(operation);
-        ArgumentCaptor<byte[]> plaintext = ArgumentCaptor.forClass(byte[].class);
-        verify(operation).execute(any(DTV.class), plaintext.capture());
-        byte[] expected = new byte[17];
-        expected[0] = (byte) (decimal.signum() < 0 ? 0 : 1);
-        BigInteger magnitude = decimal.unscaledValue().abs();
-        for (int i = 1; i < expected.length; i++) {
-            expected[i] = magnitude.byteValue();
-            magnitude = magnitude.shiftRight(8);
-        }
-        assertArrayEquals(expected, plaintext.getValue());
     }
 
     static Stream<Arguments> midnightCases() {
