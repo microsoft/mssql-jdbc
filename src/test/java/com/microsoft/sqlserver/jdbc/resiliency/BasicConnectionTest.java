@@ -57,6 +57,97 @@ public class BasicConnectionTest extends AbstractTest {
         basicReconnect(connectionString);
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testRecoveryPreservesQuotedIdentifier(boolean configured) throws SQLException {
+        assertRecoveryPreservesSessionOption("quotedIdentifier", "QUOTED_IDENTIFIER", configured);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testRecoveryPreservesConcatNullYieldsNull(boolean configured) throws SQLException {
+        assertRecoveryPreservesSessionOption("concatNullYieldsNull", "CONCAT_NULL_YIELDS_NULL", configured);
+    }
+
+    private static void assertRecoveryPreservesSessionOption(String property, String option,
+            boolean configured) throws SQLException {
+        String url = configured ? TestUtils.addOrOverrideProperty(connectionString, property, "ON")
+                                : TestUtils.removeProperty(connectionString, property);
+        String query = "SELECT SESSIONPROPERTY('" + option + "')";
+        try (Connection con = ResiliencyUtils.getConnection(url)) {
+            assertEquals(1, readInt(con, query));
+            try (Statement stmt = con.createStatement()) {
+                stmt.execute("SET " + option + " OFF");
+            }
+            for (int attempt = 0; attempt < 2; attempt++) {
+                assertEquals(0, readInt(con, query));
+                UUID previousConnectionId = con.unwrap(SQLServerConnection.class).getClientConnectionId();
+                ResiliencyUtils.killConnection(con, connectionString, 0);
+                int recoveredValue = readInt(con, query);
+                assertNotEquals(previousConnectionId, con.unwrap(SQLServerConnection.class).getClientConnectionId());
+                assertEquals(option + ": recovery must preserve the current setting, not the configured baseline", 0,
+                        recoveredValue);
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testRecoveryPreservesTransactionIsolation(boolean configured) throws SQLException {
+        String url = configured ? TestUtils.addOrOverrideProperty(connectionString, "defaultTransactionIsolation",
+                "READ_COMMITTED") : TestUtils.removeProperty(connectionString, "defaultTransactionIsolation");
+        try (Connection con = ResiliencyUtils.getConnection(url)) {
+            con.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
+            for (int attempt = 0; attempt < 2; attempt++) {
+                assertTransactionIsolation(con, Connection.TRANSACTION_SERIALIZABLE);
+                UUID previousConnectionId = con.unwrap(SQLServerConnection.class).getClientConnectionId();
+                ResiliencyUtils.killConnection(con, connectionString, 0);
+                assertEquals(1, readInt(con, "SELECT 1"));
+                assertNotEquals(previousConnectionId, con.unwrap(SQLServerConnection.class).getClientConnectionId());
+                assertTransactionIsolation(con, Connection.TRANSACTION_SERIALIZABLE);
+            }
+        }
+    }
+
+    @Test
+    public void testInitialLoginAppliesQuotedIdentifier() throws SQLException {
+        String url = TestUtils.addOrOverrideProperty(connectionString, "quotedIdentifier", "OFF");
+        try (Connection con = ResiliencyUtils.getConnection(url)) {
+            assertEquals(0, readInt(con, "SELECT SESSIONPROPERTY('QUOTED_IDENTIFIER')"));
+        }
+    }
+
+    @Test
+    public void testInitialLoginAppliesConcatNullYieldsNull() throws SQLException {
+        String url = TestUtils.addOrOverrideProperty(connectionString, "concatNullYieldsNull", "OFF");
+        try (Connection con = ResiliencyUtils.getConnection(url)) {
+            assertEquals(0, readInt(con, "SELECT SESSIONPROPERTY('CONCAT_NULL_YIELDS_NULL')"));
+        }
+    }
+
+    @Test
+    public void testInitialLoginAppliesTransactionIsolation() throws SQLException {
+        String url = TestUtils.addOrOverrideProperty(connectionString, "defaultTransactionIsolation",
+                "REPEATABLE_READ");
+        try (Connection con = ResiliencyUtils.getConnection(url)) {
+            assertTransactionIsolation(con, Connection.TRANSACTION_REPEATABLE_READ);
+        }
+    }
+
+    private static void assertTransactionIsolation(Connection con, int expectedLevel) throws SQLException {
+        assertEquals("Server isolation must match the expected JDBC isolation level", expectedLevel,
+                readInt(con, "SELECT CASE transaction_isolation_level WHEN 1 THEN 1 WHEN 2 THEN 2 WHEN 3 THEN 4 "
+                        + "WHEN 4 THEN 8 WHEN 5 THEN 4096 END FROM sys.dm_exec_sessions WHERE session_id = @@SPID"));
+        assertEquals(expectedLevel, con.getTransactionIsolation());
+    }
+
+    private static int readInt(Connection con, String sql) throws SQLException {
+        try (Statement stmt = con.createStatement(); ResultSet rs = stmt.executeQuery(sql)) {
+            assertTrue(rs.next());
+            return rs.getInt(1);
+        }
+    }
+
     @Test
     public void testIsValidReturnsFalseWhenRecoveryConnectionFails() throws SQLException {
         try (Connection c = ResiliencyUtils.getConnection(connectionString + ";socketTimeout=0;connectRetryCount=1")) {

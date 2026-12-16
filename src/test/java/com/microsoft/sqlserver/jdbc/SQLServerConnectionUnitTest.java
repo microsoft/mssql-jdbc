@@ -31,6 +31,9 @@ import static org.mockito.Mockito.when;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.Statement;
 import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
@@ -49,6 +52,9 @@ import java.util.logging.Logger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.azure.core.credential.AccessToken;
 import com.azure.core.credential.TokenRequestContext;
@@ -73,6 +79,159 @@ public class SQLServerConnectionUnitTest {
 
     SQLServerConnection mockConnection;
     Logger mockLogger;
+
+    @Test
+    void testPooledResetExplicitlyRestoresDefaultIsolation() throws Exception {
+        SQLServerConnection con = pooledResetConnection(new Properties());
+        con.resetPooledConnection();
+        verify(con).setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+    }
+
+    @Test
+    void testPooledResetHonorsConfiguredIsolation() throws Exception {
+        Properties properties = new Properties();
+        properties.setProperty("defaultTransactionIsolation", "SERIALIZABLE");
+        SQLServerConnection con = pooledResetConnection(properties);
+        con.resetPooledConnection();
+        verify(con).setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
+        verify(con, never()).setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+    }
+
+    @Test
+    void testPooledResetPropagatesIsolationFailure() throws Exception {
+        SQLServerConnection con = pooledResetConnection(new Properties());
+        SQLServerException failure = new SQLServerException("Isolation reset failed", null);
+        doThrow(failure).when(con).setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+        assertSame(failure, assertThrows(SQLServerException.class, con::resetPooledConnection));
+    }
+
+    @Test
+    void testPooledResetSkipsDefaultIsolationOnDedicatedSynapse() throws Exception {
+        SQLServerConnection con = pooledResetConnection(new Properties());
+        mockEngineEdition(con, 6);
+        con.resetPooledConnection();
+        con.resetPooledConnection();
+        verify(con, never()).setTransactionIsolation(anyInt());
+        verify(con, times(1)).createStatement();
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {3, 5, 8, 9, 11})
+    void testPooledResetRestoresDefaultIsolationOnSupportedEngines(int edition) throws Exception {
+        SQLServerConnection con = pooledResetConnection(new Properties());
+        mockEngineEdition(con, edition);
+        con.resetPooledConnection();
+        verify(con).setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+    }
+
+    @Test
+    void testPooledResetHonorsExplicitIsolationOnDedicatedSynapse() throws Exception {
+        Properties properties = new Properties();
+        properties.setProperty("defaultTransactionIsolation", "READ_UNCOMMITTED");
+        SQLServerConnection con = pooledResetConnection(properties);
+        mockEngineEdition(con, 6);
+        con.resetPooledConnection();
+        verify(con).setTransactionIsolation(Connection.TRANSACTION_READ_UNCOMMITTED);
+        verify(con, never()).createStatement();
+    }
+
+    @Test
+    void testPooledResetWithUnknownServerTypeDoesNotSendIsolationCommand() throws Exception {
+        SQLServerConnection con = pooledResetConnection(new Properties());
+        SQLServerException failure = new SQLServerException("Engine detection failed", null);
+        doThrow(failure).when(con).createStatement();
+        // The current getter unboxes the undetermined flag after isAzure() catches the detection failure.
+        assertThrows(NullPointerException.class, con::resetPooledConnection);
+        verify(con, never()).setTransactionIsolation(anyInt());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {3, 5, 6, 8, 9, 11})
+    void testPooledResetSharesServerTypeDetection(int edition) throws Exception {
+        SQLServerConnection con = pooledResetConnection(new Properties());
+        mockEngineEdition(con, edition);
+        assertEquals(3 != edition, con.isAzure());
+
+        con.resetPooledConnection();
+
+        assertEquals(6 == edition || 11 == edition, con.isAzureDW());
+        assertEquals(8 == edition, con.isAzureMI());
+        verify(con, times(1)).createStatement();
+        if (6 == edition) {
+            verify(con, never()).setTransactionIsolation(anyInt());
+        } else {
+            verify(con).setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+        }
+    }
+
+    @Test
+    void testAzureDetectionFailureDoesNotCacheDedicatedSynapseAsFalse() throws Exception {
+        SQLServerConnection con = pooledResetConnection(new Properties());
+        SQLServerException failure = new SQLServerException("Engine detection failed", null);
+        doThrow(failure).when(con).createStatement();
+        assertFalse(con.isAzure());
+        assertThrows(NullPointerException.class, con::resetPooledConnection);
+        verify(con, never()).setTransactionIsolation(anyInt());
+    }
+
+    private void mockEngineEdition(SQLServerConnection con, int edition) throws Exception {
+        Statement statement = mock(Statement.class);
+        ResultSet rows = mock(ResultSet.class);
+        doReturn(statement).when(con).createStatement();
+        when(statement.executeQuery("SELECT CAST(SERVERPROPERTY('EngineEdition') as INT)")).thenReturn(rows);
+        when(rows.next()).thenReturn(true);
+        when(rows.getInt(1)).thenReturn(edition);
+    }
+
+    private SQLServerConnection pooledResetConnection(Properties properties) throws Exception {
+        SQLServerConnection con = spy(new SQLServerConnection("test"));
+        setConnectionField(con, "tdsChannel", mock(TDSChannel.class));
+        con.activeConnectionProperties = properties;
+        doNothing().when(con).setTransactionIsolation(anyInt());
+        mockEngineEdition(con, 3);
+        return con;
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true, 4", "true, 8", "true, 4096", "false, 4", "false, 8", "false, 4096"})
+    void testRoutingResetPreservesIsolationOnlyDuringRecovery(boolean recovering, int level) throws Exception {
+        SQLServerConnection con = spy(new SQLServerConnection("test"));
+        con.activeConnectionProperties = new Properties();
+        IdleConnectionResiliency recovery = mock(IdleConnectionResiliency.class);
+        when(recovery.isReconnectRunning()).thenReturn(recovering);
+        setConnectionField(con, "sessionRecovery", recovery);
+        setConnectionField(con, "transactionIsolationLevel", level);
+        doNothing().when(con).checkClosed();
+
+        // Exercise the resets used after a routing response, not a live gateway handshake.
+        con.initResettableValues();
+        con.resetNonRoutingEnvchangeValues();
+
+        assertEquals(recovering ? level : Connection.TRANSACTION_READ_COMMITTED, con.getTransactionIsolation());
+    }
+
+    @Test
+    void testResetAcknowledgmentWithoutRecoveryState() throws Exception {
+        assertResetAcknowledgment(null);
+    }
+
+    @Test
+    void testResetAcknowledgmentClearsRecoveryState() throws Exception {
+        SessionStateTable stateTable = mock(SessionStateTable.class);
+        assertResetAcknowledgment(stateTable);
+        verify(stateTable).reset();
+    }
+
+    private void assertResetAcknowledgment(SessionStateTable stateTable) throws Exception {
+        SQLServerConnection con = new SQLServerConnection("test");
+        IdleConnectionResiliency recovery = mock(IdleConnectionResiliency.class);
+        when(recovery.getSessionStateTable()).thenReturn(stateTable);
+        setConnectionField(con, "sessionRecovery", recovery);
+        TDSReader reader = mock(TDSReader.class);
+        when(reader.readUnsignedByte()).thenReturn(0xE3, 18);
+        when(reader.readUnsignedShort()).thenReturn(1);
+        con.processEnvChange(reader);
+    }
 
     /*
      * Regression tests for issue #2999: a transient Managed Identity credential retrieval failure must not become
