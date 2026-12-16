@@ -137,6 +137,11 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/)
 
 ### Fixed
 
+- **Restore Transaction Isolation on Pooled Reuse and Preserve It During Recovery**
+  - **What was fixed**: Explicitly reset pooled sessions to `READ_COMMITTED` before applying `defaultTransactionIsolation`, and stopped reapplying the configured default during idle recovery. Pool reset acknowledgements are also handled when recovery is disabled.
+  - **Who benefits**: Applications reusing pooled connections or changing isolation through JDBC or SQL before an idle connection failure.
+  - **Impact**: New borrowers get the configured default, or `READ_COMMITTED` when unset. Recovery preserves the active server isolation and the JDBC cache during routing without restoring other previous-borrower settings. Pooled reuse adds one isolation-reset round trip before the existing configured-default command, if any, and can report connection failures during checkout.
+
 - **Prevent Silent Loss of Trailing SQL in Bulk Copy Batch Inserts** [#3037](https://github.com/microsoft/mssql-jdbc/pull/3037)
   - **What was fixed**: Detected query hints, additional `VALUES` tuples, and other meaningful SQL after the first values tuple and persistently routed those statements through normal batch execution.
   - **Who benefits**: Applications using `useBulkCopyForBatchInsert=true` with query hints, multi-row inserts, or trailing comments.

@@ -2122,7 +2122,10 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
     final void initResettableValues() {
         setLockTimeout();
         rolledBackTransaction = false;
-        transactionIsolationLevel = Connection.TRANSACTION_READ_COMMITTED;// default isolation level
+        // Routing resets login state during recovery, but must retain the active JDBC isolation cache.
+        if (!sessionRecovery.isReconnectRunning()) {
+            transactionIsolationLevel = Connection.TRANSACTION_READ_COMMITTED;
+        }
         maxFieldSize = 0; // default: 0 --> no limit
         maxRows = 0; // default: 0 --> no limit
         databaseAutoCommitMode = true;// auto commit mode
@@ -2351,7 +2354,10 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
             bulkCopyOperationCache.clear();
         }
 
-        setSessionProperties();        
+        // Establish a known server baseline before applying defaults, even when isolation survived the pool reset.
+        // A later isolation change then produces fresh recovery state instead of becoming an untracked no-op.
+        setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+        setSessionProperties();
     }
 
     /**
@@ -3963,11 +3969,12 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
             }
         }
 
-        // Apply the defaultTransactionIsolation connection property if set.
-        // This log block helps confirm from the logs what isolation level was requested during the handshake.
+        // Recovery restores the server's current isolation, including changes made through SQL.
+        // Reapplying the configured default here would overwrite that recovered session state.
         String defaultTxnIsolationProperty = SQLServerDriverStringProperty.DEFAULT_TRANSACTION_ISOLATION.toString();
         String defaultTxnIsolationValue = activeConnectionProperties.getProperty(defaultTxnIsolationProperty);
-        if (null != defaultTxnIsolationValue && !defaultTxnIsolationValue.isEmpty()) {
+        if (!sessionRecovery.isReconnectRunning() && null != defaultTxnIsolationValue
+                && !defaultTxnIsolationValue.isEmpty()) {
             int levelNum = mapTransactionIsolationName(defaultTxnIsolationValue);
             if (levelNum == -1) {
                 // This shouldn't happen as it was validated in connectInternal,
@@ -6645,7 +6652,9 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
                 setLanguageName(tdsReader.readUnicodeString(tdsReader.readUnsignedByte()));
                 break;
             case ENVCHANGE_RESET_COMPLETE:
-                sessionRecovery.getSessionStateTable().reset();
+                if (null != sessionRecovery.getSessionStateTable()) {
+                    sessionRecovery.getSessionStateTable().reset();
+                }
                 break;
             // Skip unsupported, ENVCHANGES
             case ENVCHANGE_CHARSET:
