@@ -14,6 +14,7 @@ import java.io.InputStream;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Properties;
 import java.util.stream.Stream;
@@ -37,12 +38,50 @@ class FedAuthAuthenticationModeTest {
     @MethodSource("serverFedAuthResponses")
     void testServicePrincipalLoginDoesNotSendSqlCredentials(String serverResponse, boolean fedAuthOptionPresent)
             throws Exception {
+        byte[] loginPayload = loginPayload(runLoginExchange(
+                SqlAuthentication.ACTIVE_DIRECTORY_SERVICE_PRINCIPAL.toString(), "service-principal-id",
+                "service-principal-secret", fedAuthOptionPresent));
+
+        assertEquals(0, readUnsignedShortLE(loginPayload, 42),
+                serverResponse + ": LOGIN7 UserName must be empty");
+        assertEquals(0, readUnsignedShortLE(loginPayload, 46),
+                serverResponse + ": LOGIN7 Password must be empty");
+        assertFedAuthFeatureHasNoEcho(loginPayload, serverResponse);
+    }
+
+    /**
+     * SQL authentication remains on the ordinary login path and continues to serialize its username and password.
+     */
+    @Test
+    void testSqlPasswordLoginStillSendsCredentialsWhenServerDoesNotRequireFedAuth() throws Exception {
+        String sqlUser = "sql-user";
+        String sqlPassword = "sql-password";
+        byte[] loginPayload = loginPayload(runLoginExchange(SqlAuthentication.SQLPASSWORD.toString(), sqlUser,
+                sqlPassword, true));
+
+        int userOffset = readUnsignedShortLE(loginPayload, 40);
+        int userLength = readUnsignedShortLE(loginPayload, 42);
+        assertEquals(sqlUser.length(), userLength, "SQL LOGIN7 username length must be preserved");
+        assertTrue(Arrays.equals(sqlUser.getBytes(StandardCharsets.UTF_16LE),
+                Arrays.copyOfRange(loginPayload, userOffset, userOffset + userLength * 2)),
+                "SQL LOGIN7 username payload must be preserved");
+
+        int passwordOffset = readUnsignedShortLE(loginPayload, 44);
+        int passwordLength = readUnsignedShortLE(loginPayload, 46);
+        assertEquals(sqlPassword.length(), passwordLength, "SQL LOGIN7 password length must be preserved");
+        byte[] passwordPayload = Arrays.copyOfRange(loginPayload, passwordOffset, passwordOffset + passwordLength * 2);
+        assertFalse(Arrays.equals(new byte[passwordPayload.length], passwordPayload),
+                "SQL LOGIN7 password payload must be present");
+    }
+
+    private static byte[] runLoginExchange(String authenticationMode, String user, String password,
+            boolean fedAuthOptionPresent) throws Exception {
         try (SQLServerConnection connection = new SQLServerConnection("FedAuthAuthenticationModeTest");
                 Socket socket = new Socket();
                 ByteArrayOutputStream loginRequest = new ByteArrayOutputStream()) {
             Properties properties = new Properties();
-            properties.setProperty(SQLServerDriverStringProperty.USER.toString(), "service-principal-id");
-            properties.setProperty(SQLServerDriverStringProperty.PASSWORD.toString(), "service-principal-secret");
+            properties.setProperty(SQLServerDriverStringProperty.USER.toString(), user);
+            properties.setProperty(SQLServerDriverStringProperty.PASSWORD.toString(), password);
             properties.setProperty(SQLServerDriverStringProperty.APPLICATION_NAME.toString(), "FedAuth test");
             properties.setProperty(SQLServerDriverStringProperty.SERVER_NAME.toString(), "localhost");
             properties.setProperty(SQLServerDriverStringProperty.DATABASE_NAME.toString(), "testdb");
@@ -50,8 +89,7 @@ class FedAuthAuthenticationModeTest {
             connection.activeConnectionProperties = properties;
             connection.columnEncryptionSetting = ColumnEncryptionSetting.DISABLED.toString();
             connection.encryptOption = "false";
-            setConnectionField(connection, "authenticationString",
-                    SqlAuthentication.ACTIVE_DIRECTORY_SERVICE_PRINCIPAL.toString());
+            setConnectionField(connection, "authenticationString", authenticationMode);
             if (fedAuthOptionPresent) {
                 setConnectionField(connection, "fedAuthRequiredPreLoginResponse", false);
             }
@@ -67,12 +105,7 @@ class FedAuthAuthenticationModeTest {
 
             connection.executeCommand(newLogonCommand(connection));
 
-            byte[] loginPayload = loginPayload(loginRequest.toByteArray());
-            assertEquals(0, readUnsignedShortLE(loginPayload, 42),
-                    serverResponse + ": LOGIN7 UserName must be empty");
-            assertEquals(0, readUnsignedShortLE(loginPayload, 46),
-                    serverResponse + ": LOGIN7 Password must be empty");
-            assertFedAuthFeatureHasNoEcho(loginPayload, serverResponse);
+            return loginRequest.toByteArray();
         }
     }
 
@@ -116,9 +149,17 @@ class FedAuthAuthenticationModeTest {
      * Reads LOGIN7 feature extensions and verifies the FedAuth request uses the expected Service Principal workflow.
      */
     private static void assertFedAuthFeatureHasNoEcho(byte[] loginPayload, String serverResponse) {
+        byte[] featureData = fedAuthFeatureData(loginPayload);
+        assertTrue(null != featureData, serverResponse + ": LOGIN7 must contain a FedAuth feature extension");
+        assertEquals(2, featureData.length, "Expected an ADAL FedAuth feature extension");
+        assertEquals(0, featureData[0] & 0x01, serverResponse + ": FedAuth echo bit must be clear");
+        assertEquals(TDS.ADALWORKFLOW_ACTIVEDIRECTORYSERVICEPRINCIPAL, featureData[1],
+                "Expected the Service Principal authentication workflow");
+    }
+
+    private static byte[] fedAuthFeatureData(byte[] loginPayload) {
         int extensionOffsetField = readUnsignedShortLE(loginPayload, 56);
         int featureOffset = readIntLE(loginPayload, extensionOffsetField);
-        boolean foundFedAuthFeature = false;
 
         while (featureOffset < loginPayload.length) {
             int featureId = loginPayload[featureOffset++] & 0xFF;
@@ -129,18 +170,12 @@ class FedAuthAuthenticationModeTest {
             int featureDataLength = readIntLE(loginPayload, featureOffset);
             featureOffset += 4;
             if (featureId == TDS.TDS_FEATURE_EXT_FEDAUTH) {
-                assertEquals(2, featureDataLength, "Expected an ADAL FedAuth feature extension");
-                assertEquals(0, loginPayload[featureOffset] & 0x01,
-                        serverResponse + ": FedAuth echo bit must be clear");
-                assertEquals(TDS.ADALWORKFLOW_ACTIVEDIRECTORYSERVICEPRINCIPAL, loginPayload[featureOffset + 1],
-                        "Expected the Service Principal authentication workflow");
-                foundFedAuthFeature = true;
-                break;
+                return Arrays.copyOfRange(loginPayload, featureOffset, featureOffset + featureDataLength);
             }
             featureOffset += featureDataLength;
         }
 
-        assertTrue(foundFedAuthFeature, serverResponse + ": LOGIN7 must contain a FedAuth feature extension");
+        return null;
     }
 
     private static int readUnsignedShortLE(byte[] bytes, int offset) {
