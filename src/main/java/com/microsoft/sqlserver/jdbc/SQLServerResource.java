@@ -537,7 +537,7 @@ public final class SQLServerResource extends ListResourceBundle {
         {"R_enclaveTypeInvalid", "The enclave type {0} is invalid or not supported by the driver - see https://go.microsoft.com/fwlink/?linkid=2157649 for more details."},
         {"R_attestationUrlInvalid", "Unable to attest enclave specified by {0} - see https://go.microsoft.com/fwlink/?linkid=2157649 for more details."},
         {"R_EnclaveResponseLengthError", "More bytes from the server were received than expected when parsing the enclave attestation response - see https://go.microsoft.com/fwlink/?linkid=2157649 for more details."},
-        {"R_EnclavePackageLengthError", "More bytes from the server were received than expected when parsing the enclave package - see https://go.microsoft.com/fwlink/?linkid=2157649 for more details."},
+        {"R_EnclavePackageLengthError", "The enclave package length is invalid - see https://go.microsoft.com/fwlink/?linkid=2157649 for more details."},
         {"R_EnclavePKLengthError", "More bytes from the server were received than expected when parsing the enclave public key - see https://go.microsoft.com/fwlink/?linkid=2157649 for more details."},
         {"R_MalformedECDHPublicKey", "The ECDH public key from the server must be 104 bits in length."},
         {"R_MalformedECDHHeader", "Unexpected values for ECDH public key header from the server."},
