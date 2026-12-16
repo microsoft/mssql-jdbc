@@ -272,7 +272,7 @@ public final class SQLServerDatabaseMetaData implements java.sql.DatabaseMetaDat
 
     private static final String SQL_KEYWORDS = createSqlKeyWords();
 
-    // Combined query using UNION ALL to merge sp_statistics and columnstore index results
+    // Supplement sp_statistics with non-rowstore columns without returning rowstore INCLUDE columns.
     private static final String INDEX_INFO_COMBINED_QUERY = 
     "DECLARE @temp_sp_statistics TABLE(" +
     "TABLE_QUALIFIER sysname NULL, TABLE_OWNER sysname NULL, TABLE_NAME sysname NULL, " +
@@ -308,7 +308,7 @@ public final class SQLServerDatabaseMetaData implements java.sql.DatabaseMetaDat
     "INNER JOIN sys.tables t ON i.object_id = t.object_id " +
     "INNER JOIN sys.schemas sch ON t.schema_id = sch.schema_id " +
     "LEFT JOIN sys.dm_db_partition_stats ps ON ps.object_id = i.object_id AND ps.index_id = i.index_id AND ps.index_id IN (0,1) " +
-    "WHERE t.name = ? AND sch.name = ? AND i.type IN (5, 6) " +
+    "WHERE t.name = ? AND sch.name = ? AND ic.key_ordinal = 0 AND i.type NOT IN (1, 2) " +
     "ORDER BY NON_UNIQUE, TYPE, INDEX_NAME COLLATE DATABASE_DEFAULT, ORDINAL_POSITION";
 
     private static final String INDEX_INFO_QUERY_DW = "SELECT db_name() AS TABLE_CAT, " +
@@ -318,8 +318,8 @@ public final class SQLServerDatabaseMetaData implements java.sql.DatabaseMetaDat
     "t.name AS INDEX_QUALIFIER, " +
     "i.name AS INDEX_NAME, " +
     "i.type AS TYPE, " +
-    // Use index_column_id for columnstore (type 5, 6) where key_ordinal is always 0, and key_ordinal for rowstore B-tree indexes (matches sp_statistics behavior).
-    "CAST(CASE WHEN i.type IN (5, 6) THEN ic.index_column_id ELSE ic.key_ordinal END AS SMALLINT) AS ORDINAL_POSITION, " +
+    // Preserve rowstore key order; non-rowstore columns do not have a key ordinal.
+    "CAST(CASE WHEN ic.key_ordinal = 0 THEN ic.index_column_id ELSE ic.key_ordinal END AS SMALLINT) AS ORDINAL_POSITION, " +
     "c.name AS COLUMN_NAME, " +
     "CASE WHEN ic.is_descending_key = 1 THEN 'D' ELSE 'A' END AS ASC_OR_DESC, " +
     "NULL AS CARDINALITY, " +
@@ -332,10 +332,9 @@ public final class SQLServerDatabaseMetaData implements java.sql.DatabaseMetaDat
     "INNER JOIN sys.schemas sch ON t.schema_id = sch.schema_id " +
     "WHERE t.name = ? " +
     "AND sch.name = ? " +
-    // Keep rowstore key columns (key_ordinal <> 0) and all columnstore columns (type 5, 6,
-    // where key_ordinal is always 0). Drops INCLUDE columns to honor the JDBC contract that
-    // ORDINAL_POSITION starts at 1.
-    "AND (ic.key_ordinal <> 0 OR i.type IN (5, 6)) " +
+    // Exclude rowstore non-key columns, not all columns flagged is_included_column:
+    // columnstore and spatial columns can also have that flag.
+    "AND (ic.key_ordinal <> 0 OR i.type NOT IN (1, 2)) " +
     "ORDER BY NON_UNIQUE, TYPE, INDEX_NAME, ORDINAL_POSITION";
 
     // Use LinkedHashMap to force retrieve elements in order they were inserted
@@ -1552,14 +1551,11 @@ public final class SQLServerDatabaseMetaData implements java.sql.DatabaseMetaDat
             arguments[5] = "E";
         /*
          * Fix for GitHub Issue #2546: Missing Columnstore indexes in sp_statistics results.
-         * 
-         * Problem: The sp_statistics stored procedure does not return Columnstore indexes,
-         * limiting results to only Clustered and Nonclustered B-tree indexes.
-         * 
+         * Problem: sp_statistics omits non-rowstore indexes such as XML, spatial and columnstore indexes.
          * Solution:
          * - Azure DW: Execute sp_statistics separately and build dynamic result set with UNION ALL
-         * - Regular SQL Server: Use INDEX_INFO_COMBINED_QUERY with UNION ALL to merge sp_statistics 
-         *   results with sys.indexes data, ensuring comprehensive index coverage including Columnstore
+         * - Regular SQL Server: Use INDEX_INFO_COMBINED_QUERY with UNION ALL to merge sp_statistics
+         *   results with non-rowstore sys.indexes data without returning rowstore INCLUDE columns.
          */
         
         String orgCat = null;
@@ -1612,8 +1608,8 @@ public final class SQLServerDatabaseMetaData implements java.sql.DatabaseMetaDat
     }
 
     /**
-     * Azure DW specific implementation for getIndexInfo that executes sp_statistics 
-     * and combines results with columnstore indexes from sys.indexes using UNION ALL.
+     * Azure DW specific implementation for getIndexInfo that executes sp_statistics
+     * and combines results with non-rowstore indexes from sys.indexes using UNION ALL.
      * 
      * This approach works around Azure DW JDBC limitations with INSERT INTO...EXEC syntax
      * by executing sp_statistics separately and building a dynamic result set.
@@ -1674,7 +1670,7 @@ public final class SQLServerDatabaseMetaData implements java.sql.DatabaseMetaDat
                     isFirstRow = false;
                 }
 
-                // Add columnstore indexes from sys.indexes
+                // Add non-rowstore columns omitted by sp_statistics.
                 if (!isFirstRow) {
                     azureDwSelectBuilder.append(" UNION ALL ");
                 }
@@ -1697,8 +1693,7 @@ public final class SQLServerDatabaseMetaData implements java.sql.DatabaseMetaDat
                     "INNER JOIN sys.columns c ON ic.object_id = c.object_id AND ic.column_id = c.column_id " +
                     "INNER JOIN sys.tables t ON i.object_id = t.object_id " +
                     "INNER JOIN sys.schemas sch ON t.schema_id = sch.schema_id " +
-                    "WHERE t.name = ? AND sch.name = ? AND i.type IN (5, 6)"
-                );
+                    "WHERE t.name = ? AND sch.name = ? AND ic.key_ordinal = 0 AND i.type NOT IN (1, 2)"                );
 
                 if (0 == azureDwSelectBuilder.length()) {
                     azureDwSelectBuilder.append(generateAzureDWEmptyRS(getIndexInfoDWColumns));

@@ -42,6 +42,10 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/)
 
 ### Fixed
 
+- **Preserve Non-Rowstore Index Metadata in `DatabaseMetaData.getIndexInfo()`**
+  - **What was fixed**: Restored the zero-key-ordinal supplemental query while excluding clustered and nonclustered rowstore non-key columns, preserving XML, spatial, and columnstore index metadata.
+  - **Impact**: Supplemental indexes retain their existing SQL Server index type values and positive column ordinals. Existing unique-filter behavior is unchanged.
+
 - **Fix Stored-Procedure Routing and Typed Values in Direct Execution** [#3083](https://github.com/microsoft/mssql-jdbc/pull/3083)
   - **What was fixed**: Routed stored-procedure calls through typed RPC execution and corrected direct literal handling for numeric targets, temporal values and Calendar time zones, national character types, negative values, adjacent keywords, unset parameters, and generated keys.
   - **Who benefits**: Applications using `prepareMethod=none`, or `scopeTempTablesToConnection` when it selects direct execution.
