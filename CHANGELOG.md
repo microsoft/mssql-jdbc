@@ -15,12 +15,6 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/)
 
 ### Changed
 
-- **Harden Always Encrypted VBS/HGS Enclave Report Validation**
-  - **What was changed**: Validated the signed report size and SQL Server enclave identity, minimum version numbers, and non-debug flag before establishing an enclave session.
-  - **Who benefits**: Applications using Always Encrypted with VBS enclaves and HGS attestation.
-  - **Impact**: HGS/VBS reports that omit the full identity or identify an unsupported or debuggable enclave are rejected. Azure Attestation and NONE attestation behavior are unchanged.
-  - **Application action required**: Verify that the SQL Server deployment uses a supported production VBS enclave if HGS/VBS attestation fails after upgrading.
-
 - **Upgrade Azure SDK and Transitive Jackson Dependencies** [#3081](https://github.com/microsoft/mssql-jdbc/pull/3081)
   - **What was changed**: Upgraded `azure-security-keyvault-keys` to 4.11.3, `azure-identity` to 1.18.7, and `azure-core-http-netty` to 1.16.8, bringing in Jackson databind 2.18.11.
   - **Who benefits**: Applications using the optional Azure SDK integrations.
