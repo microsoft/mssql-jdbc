@@ -6428,6 +6428,23 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
         }
     }
 
+    static boolean shouldRequestFederatedAuthenticationInfo(String authenticationString,
+            boolean fedAuthRequiredPreLoginResponse) {
+        /*
+         * Explicit Microsoft Entra authentication modes use federated authentication regardless of the server's
+         * FEDAUTHREQUIRED response. Integrated authentication remains conditional because it can use SSPI instead.
+         */
+        return authenticationString.equalsIgnoreCase(SqlAuthentication.ACTIVE_DIRECTORY_PASSWORD.toString())
+                || authenticationString.equalsIgnoreCase(SqlAuthentication.ACTIVE_DIRECTORY_MANAGED_IDENTITY.toString())
+                || authenticationString.equalsIgnoreCase(SqlAuthentication.ACTIVE_DIRECTORY_DEFAULT.toString())
+                || authenticationString.equalsIgnoreCase(SqlAuthentication.ACTIVE_DIRECTORY_SERVICE_PRINCIPAL.toString())
+                || authenticationString.equalsIgnoreCase(
+                        SqlAuthentication.ACTIVE_DIRECTORY_SERVICE_PRINCIPAL_CERTIFICATE.toString())
+                || authenticationString.equalsIgnoreCase(SqlAuthentication.ACTIVE_DIRECTORY_INTERACTIVE.toString())
+                || (authenticationString.equalsIgnoreCase(SqlAuthentication.ACTIVE_DIRECTORY_INTEGRATED.toString())
+                        && fedAuthRequiredPreLoginResponse);
+    }
+
     private void logon(LogonCommand command) throws SQLServerException {
         SSPIAuthentication authentication = null;
         byte[] channelBindingInfo = null != tdsChannel ? tdsChannel.getChannelBindingInfo() : null;
@@ -6464,24 +6481,7 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
         if (null != tdsChannel) {
             tdsChannel.clearChannelBindingInfo();
         }
-        /*
-         * If the workflow being used is Active Directory Password or Active Directory Integrated and server's prelogin
-         * response for FEDAUTHREQUIRED option indicates Federated Authentication is required, we have to insert FedAuth
-         * Feature Extension in Login7, indicating the intent to use Active Directory Authentication Library for SQL
-         * Server.
-         */
-        if (authenticationString.equalsIgnoreCase(SqlAuthentication.ACTIVE_DIRECTORY_PASSWORD.toString())
-                || ((authenticationString.equalsIgnoreCase(SqlAuthentication.ACTIVE_DIRECTORY_INTEGRATED.toString())
-                        || authenticationString
-                                .equalsIgnoreCase(SqlAuthentication.ACTIVE_DIRECTORY_MANAGED_IDENTITY.toString())
-                        || authenticationString.equalsIgnoreCase(SqlAuthentication.ACTIVE_DIRECTORY_DEFAULT.toString())
-                        || authenticationString
-                                .equalsIgnoreCase(SqlAuthentication.ACTIVE_DIRECTORY_SERVICE_PRINCIPAL.toString())
-                        || authenticationString.equalsIgnoreCase(
-                                SqlAuthentication.ACTIVE_DIRECTORY_SERVICE_PRINCIPAL_CERTIFICATE.toString())
-                        || authenticationString
-                                .equalsIgnoreCase(SqlAuthentication.ACTIVE_DIRECTORY_INTERACTIVE.toString()))
-                        && fedAuthRequiredPreLoginResponse)
+        if (shouldRequestFederatedAuthenticationInfo(authenticationString, fedAuthRequiredPreLoginResponse)
                 || null != accessTokenCallback || hasAccessTokenCallbackClass) {
             federatedAuthenticationInfoRequested = true;
             fedAuthFeatureExtensionData = new FederatedAuthenticationFeatureExtensionData(TDS.TDS_FEDAUTH_LIBRARY_ADAL,
