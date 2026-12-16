@@ -747,54 +747,49 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
         }
     }
 
-    // Enumerate identity hosts and SQL resources separately: accepting one does not authorize the other.
+    // Exact identity hosts only; a trusted SQL endpoint does not authorize arbitrary credential recipients.
     private static final List<String> FEDAUTH_AUTHORITY_HOSTS = Arrays.asList("login.microsoftonline.com",
             "login.windows.net", "sts.windows.net", "login.microsoftonline.us", "login.usgovcloudapi.net",
-            "login.chinacloudapi.cn", "login.partner.microsoftonline.cn", "login.microsoftonline.de");
-    private static final List<String> FEDAUTH_SQL_RESOURCE_HOSTS = Arrays.asList("database.windows.net",
-            "database.usgovcloudapi.net", "database.chinacloudapi.cn", "database.cloudapi.de");
+            "login.chinacloudapi.cn", "login.partner.microsoftonline.cn", "login.microsoftonline.de",
+            "login.microsoft.com", "login-us.microsoftonline.com", "login.windows-ppe.net", "sts.windows-ppe.net",
+            "login.microsoft-ppe.com", "login.sovcloud-identity.fr", "login.sovcloud-identity.de",
+            "login.sovcloud-identity.sg");
 
     class SqlFedAuthInfo {
         String spn;
         String stsurl;
 
         /**
-         * Checks server-provided metadata before any authentication provider or application callback consumes it.
-         * Accepted values are deliberately left unchanged to preserve existing token scope construction.
+         * Checks the destination before built-in authentication uses it, then rebuilds a tenant-only authority.
+         * Resource selection and application-owned callback metadata are not changed by this policy.
          */
-        void validate() throws SQLServerException {
-            URI authority = parseHttpsUri(stsurl, "R_FedAuthInfoInvalidStsurl");
-            String path = authority.getRawPath();
-            // Only a tenant segment is expected. AD FS and B2C paths select different identity-provider behavior.
-            if (!FEDAUTH_AUTHORITY_HOSTS.contains(authority.getHost().toLowerCase(Locale.ROOT))
-                    || !path.matches("/[A-Za-z0-9][A-Za-z0-9.-]*/?") || path.matches("(?i)/(adfs|tfp)/?")) {
-                throw new SQLServerException(SQLServerException.getErrString("R_FedAuthInfoInvalidStsurl"), null);
-            }
-
-            URI resource = parseHttpsUri(spn, "R_FedAuthInfoInvalidSpn");
-            // Match the SQL resource itself, not server DNS suffixes or arbitrary resources on the same host.
-            if (!FEDAUTH_SQL_RESOURCE_HOSTS.contains(resource.getHost().toLowerCase(Locale.ROOT))
-                    || !resource.getHost().equalsIgnoreCase(resource.getRawAuthority())
-                    || !(resource.getRawPath().isEmpty() || "/".equals(resource.getRawPath()))) {
-                throw new SQLServerException(SQLServerException.getErrString("R_FedAuthInfoInvalidSpn"), null);
-            }
-        }
-
-        private URI parseHttpsUri(String value, String errorKey) throws SQLServerException {
-            if (null != value) {
+        String getValidatedAuthority() throws SQLServerException {
+            if (null != stsurl && stsurl.matches("[\\x21-\\x7E]+") && stsurl.indexOf('%') < 0) {
                 try {
-                    URI uri = new URI(value);
+                    URI uri = new URI(stsurl);
                     if ("https".equalsIgnoreCase(uri.getScheme()) && null != uri.getHost()
                             && null == uri.getRawUserInfo() && null == uri.getRawQuery() && null == uri.getRawFragment()
-                            && (-1 == uri.getPort() || 443 == uri.getPort())) {
-                        return uri;
+                            && (uri.getHost().equalsIgnoreCase(uri.getRawAuthority())
+                                    || (uri.getHost() + ":443").equalsIgnoreCase(uri.getRawAuthority()))) {
+                        String host = uri.getHost().toLowerCase(Locale.ROOT);
+                        if (host.endsWith(".")) {
+                            host = host.substring(0, host.length() - 1);
+                        }
+                        String[] segments = uri.getRawPath().split("/", -1);
+                        if (FEDAUTH_AUTHORITY_HOSTS.contains(host) && segments.length > 1
+                                && segments[1].matches("[A-Za-z0-9._-]{1,256}") && !".".equals(segments[1])
+                                && !"..".equals(segments[1])
+                                // MSAL selects a different provider type for these first path segments.
+                                && !"adfs".equalsIgnoreCase(segments[1]) && !"tfp".equalsIgnoreCase(segments[1])) {
+                            return "https://" + host + "/" + segments[1];
+                        }
                     }
                 } catch (URISyntaxException e) {
                     // Do not echo server-provided URI text through the exception message or its cause.
-                    throw new SQLServerException(SQLServerException.getErrString(errorKey), null);
+                    throw new SQLServerException(SQLServerException.getErrString("R_FedAuthInfoInvalidStsurl"), null);
                 }
             }
-            throw new SQLServerException(SQLServerException.getErrString(errorKey), null);
+            throw new SQLServerException(SQLServerException.getErrString("R_FedAuthInfoInvalidStsurl"), null);
         }
 
         @Override
@@ -7144,9 +7139,6 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
         try (PerformanceLog.Scope fedAuthScope = PerformanceLog.createScope(PerformanceLog.perfLoggerConnection,
                 this, PerformanceActivity.TOKEN_ACQUISITION)) {
             try {
-                // Validate before callback construction, cache access, or any built-in token acquisition path.
-                fedAuthInfo.validate();
-
                 assert (null != activeConnectionProperties.getProperty(SQLServerDriverStringProperty.USER.toString())
                         && null != activeConnectionProperties
                                 .getProperty(SQLServerDriverStringProperty.PASSWORD.toString()))
@@ -7203,6 +7195,12 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
     private SqlAuthenticationToken getFedAuthToken(SqlFedAuthInfo fedAuthInfo) throws SQLServerException {
         // fedAuthInfo should not be null.
         assert null != fedAuthInfo;
+
+        // These Azure Identity flows do not use STSURL; application callbacks bypass this method entirely.
+        if (!authenticationString.equalsIgnoreCase(SqlAuthentication.ACTIVE_DIRECTORY_MANAGED_IDENTITY.toString())
+                && !authenticationString.equalsIgnoreCase(SqlAuthentication.ACTIVE_DIRECTORY_DEFAULT.toString())) {
+            fedAuthInfo.stsurl = fedAuthInfo.getValidatedAuthority();
+        }
 
         String user = activeConnectionProperties.getProperty(SQLServerDriverStringProperty.USER.toString());
 
