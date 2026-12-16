@@ -6,12 +6,21 @@
 package com.microsoft.sqlserver.jdbc;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.lang.reflect.Field;
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.URL;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -20,6 +29,7 @@ import java.security.KeyPairGenerator;
 import java.security.PrivateKey;
 import java.security.Signature;
 import java.security.cert.X509Certificate;
+import java.text.MessageFormat;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.Date;
@@ -38,7 +48,10 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonPrimitive;
 
 
 class AASAttestationResponseTest {
@@ -286,6 +299,109 @@ class AASAttestationResponseTest {
         claims.addProperty("exp", Instant.now().getEpochSecond() + 3600);
         claims.addProperty("aas-ehd", Base64.getUrlEncoder().withoutPadding().encodeToString(ENCLAVE_PUBLIC_KEY));
         return claims;
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"https://customer.weu.attest.azure.net/certs",
+            "https://CUSTOMER.WEU.ATTEST.AZURE.NET:443/certs",
+            "https://customer.weu.attest.azure.net/certs?version=1",
+            "https://customer.weu.attest.azure.net/certs#keys"})
+    void jwksUriOnConfiguredAuthorityIsAccepted(String jwksUri) throws Exception {
+        URL url = AASAttestationResponse.getTrustedJwksUrl(new JsonPrimitive(jwksUri), ATTESTATION_URL);
+        assertEquals(jwksUri, url.toString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"http://customer.weu.attest.azure.net/certs",
+            "https://sharedweu.weu.attest.azure.net/certs", "https://customer.weu.attest.azure.net:444/certs",
+            "https://customer.weu.attest.azure.net.example.com/certs",
+            "https://user@customer.weu.attest.azure.net/certs", "https://127.0.0.1/certs", "file:///etc/passwd",
+            "ftp://customer.weu.attest.azure.net/certs", "/certs", "not a URI"})
+    void jwksUriOutsideConfiguredAuthorityIsRejected(String jwksUri) {
+        assertJwksUriError(new JsonPrimitive(jwksUri));
+    }
+
+    @Test
+    void missingOrNonStringJwksUriIsRejected() {
+        assertJwksUriError(null);
+        assertJwksUriError(JsonNull.INSTANCE);
+        assertJwksUriError(new JsonPrimitive(443));
+        assertJwksUriError(new JsonArray());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"http://customer.weu.attest.azure.net/attest",
+            "https://user@customer.weu.attest.azure.net/attest",
+            "https://customer.weu.attest.azure.net:444/attest", "not a URI"})
+    void invalidConfiguredAuthorityIsRejectedForJwks(String attestationUrl) {
+        SQLServerException exception = assertThrows(SQLServerException.class,
+                () -> AASAttestationResponse.getTrustedJwksUrl(
+                        new JsonPrimitive("https://customer.weu.attest.azure.net/certs"), attestationUrl));
+        assertEquals(SQLServerResource.getResource("R_AasJwksUriError"), exception.getMessage());
+    }
+
+    @Test
+    void matchingNonDefaultPortsAreAcceptedForJwks() throws Exception {
+        String jwksUri = "https://customer.weu.attest.azure.net:444/certs";
+        assertEquals(jwksUri, AASAttestationResponse.getTrustedJwksUrl(new JsonPrimitive(jwksUri),
+                "https://customer.weu.attest.azure.net:444/attest").toString());
+    }
+
+    @Test
+    void jwksRedirectIsNotFollowed() throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            Thread responder = respondOnce(server, "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/keys\r\n"
+                    + "Content-Length: 0\r\nConnection: close\r\n\r\n");
+
+            IOException error = assertThrows(IOException.class,
+                    () -> AASAttestationResponse.readJwks(localUrl(server)));
+            assertEquals(new MessageFormat(SQLServerResource.getResource("R_AasJwksResponseError"))
+                    .format(new Object[] {302}), error.getMessage());
+            responder.join(5000);
+        }
+    }
+
+    @Test
+    void jwksResponseIsRead() throws Exception {
+        String body = "{\"keys\":[]}";
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            Thread responder = respondOnce(server, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                    + "Content-Length: " + body.length() + "\r\nConnection: close\r\n\r\n" + body);
+
+            assertEquals(body, AASAttestationResponse.readJwks(localUrl(server)));
+            responder.join(5000);
+        }
+    }
+
+    private static void assertJwksUriError(JsonElement jwksUri) {
+        SQLServerException exception = assertThrows(SQLServerException.class,
+                () -> AASAttestationResponse.getTrustedJwksUrl(jwksUri, ATTESTATION_URL));
+        assertEquals(SQLServerResource.getResource("R_AasJwksUriError"), exception.getMessage());
+    }
+
+    private static URL localUrl(ServerSocket server) throws IOException {
+        return new URL("http", server.getInetAddress().getHostAddress(), server.getLocalPort(), "/certs");
+    }
+
+    private static Thread respondOnce(ServerSocket server, String response) {
+        Thread responder = new Thread(() -> {
+            try (Socket socket = server.accept()) {
+                BufferedReader request = new BufferedReader(
+                        new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII));
+                String line;
+                while (null != (line = request.readLine()) && !line.isEmpty()) {
+                    // Consume the request headers.
+                }
+                OutputStream out = socket.getOutputStream();
+                out.write(response.getBytes(StandardCharsets.US_ASCII));
+                out.flush();
+            } catch (IOException e) {
+                // The client-side assertions report failures.
+            }
+        });
+        responder.setDaemon(true);
+        responder.start();
+        return responder;
     }
 
     @SuppressWarnings("unchecked")

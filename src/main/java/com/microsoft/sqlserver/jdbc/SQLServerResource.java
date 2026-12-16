@@ -551,6 +551,8 @@ public final class SQLServerResource extends ListResourceBundle {
         {"R_VbsRpDataError", "rp_data claim from JWT did not match client nonce."},
         {"R_AasTokenIssuerError", "The attestation token issuer did not match the configured enclave attestation URL."},
         {"R_AasTokenLifetimeError", "The attestation token has invalid or unacceptable lifetime claims."},
+        {"R_AasJwksUriError", "The attestation signing key URL must be an HTTPS URL on the configured enclave attestation URL host."},
+        {"R_AasJwksResponseError", "Failed to retrieve the attestation signing keys. HTTP response code: {0}."},
         {"R_pvkParseError", "Could not read Private Key from PVK, check the password provided."},
         {"R_pvkHeaderError", "Cannot parse the PVK, PVK file does not contain the correct header."},
         {"R_readCertError", "Error reading certificate, please verify the location of the certificate."},
