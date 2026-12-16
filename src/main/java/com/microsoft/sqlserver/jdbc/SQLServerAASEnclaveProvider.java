@@ -281,7 +281,8 @@ class AASAttestationResponse extends BaseAttestationResponse {
         this.identitySize = response.getInt();
         this.attestationTokenSize = response.getInt();
         this.enclaveType = response.getInt(); // 1 for VBS, 2 for SGX
-        // Every accepted type must select its nonce-dependent validation path.
+        // Unknown types would skip both VBS nonce comparison and SGX nonce-based key processing.
+        // Reject them before allocating or reading the payload.
         if (this.enclaveType != EnclaveType.VBS.getValue() && this.enclaveType != EnclaveType.SGX.getValue()) {
             MessageFormat form = new MessageFormat(SQLServerException.getErrString("R_enclaveTypeInvalid"));
             Object[] msgArgs = {this.enclaveType};

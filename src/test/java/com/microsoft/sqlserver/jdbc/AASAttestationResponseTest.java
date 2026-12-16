@@ -95,6 +95,7 @@ class AASAttestationResponseTest {
     @ValueSource(ints = {0, 3, -1, Integer.MIN_VALUE, Integer.MAX_VALUE})
     void unsupportedEnclaveTypesAreRejected(int enclaveType) throws Exception {
         JsonObject claims = validClaims();
+        // Keep the signature and identity binding valid, but use a nonce that differs from the client challenge.
         claims.addProperty("rp_data", Base64.getUrlEncoder().encodeToString(ENCLAVE_PUBLIC_KEY));
         String token = createSignedToken(claims);
 
@@ -106,6 +107,7 @@ class AASAttestationResponseTest {
 
     @Test
     void unsupportedEnclaveTypeIsRejectedBeforeReadingPayload() {
+        // Invalid lengths and an absent payload must not hide the unsupported-type error.
         byte[] header = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN).putInt(16).putInt(-1).putInt(-1)
                 .putInt(3).array();
 
