@@ -125,6 +125,21 @@ mvn dependency:tree
 ### Azure Key Vault and Azure Active Directory Authentication Dependencies
 Projects that require either of the two features need to explicitly declare the dependency in their pom file.
 
+For built-in federated authentication modes that use the server-provided STSURL, the driver validates the identity
+authority before token acquisition. Supported authority hosts are `login.microsoftonline.com`,
+`login.windows.net`, `sts.windows.net`, `login.microsoftonline.us`, `login.usgovcloudapi.net`,
+`login.chinacloudapi.cn`, `login.partner.microsoftonline.cn`, `login.microsoftonline.de`, `login.microsoft.com`,
+`login-us.microsoftonline.com`, `login.windows-ppe.net`, `sts.windows-ppe.net`, `login.microsoft-ppe.com`,
+`login.sovcloud-identity.fr`, `login.sovcloud-identity.de`, and `login.sovcloud-identity.sg`. Authorities must use
+HTTPS with the default port (an explicit port 443 is accepted), a tenant segment, and no user information,
+query, fragment, percent encoding, whitespace, or non-ASCII characters. The driver canonicalizes the host and uses
+only the first tenant path segment; trailing endpoint paths are discarded. AD FS and B2C authority types and
+unlisted authority hosts are not supported by these built-in flows.
+
+Managed identity and DefaultAzureCredential do not consume STSURL and retain their existing behavior. Application
+access-token callbacks receive the original STSURL and SPN and remain responsible for validating destinations they
+use. Token audiences (SPN) and scope construction are unchanged, including for SQL-compatible services.
+
 ***For Example:*** If you are using *Azure Active Directory Authentication feature* then you need to declare the *azure-identity* dependency in your project's POM file. Please see the following snippet: 
 
 ```xml
