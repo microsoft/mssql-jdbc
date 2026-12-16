@@ -6,6 +6,10 @@ package com.microsoft.sqlserver.jdbc.AlwaysEncrypted;
 
 import static org.junit.Assert.fail;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -25,6 +29,7 @@ import org.junit.runners.Parameterized;
 import com.microsoft.sqlserver.jdbc.EnclavePackageTest;
 import com.microsoft.sqlserver.jdbc.RandomUtil;
 import com.microsoft.sqlserver.jdbc.SQLServerConnection;
+import com.microsoft.sqlserver.jdbc.SQLServerException;
 import com.microsoft.sqlserver.jdbc.SQLServerStatement;
 import com.microsoft.sqlserver.jdbc.TestResource;
 import com.microsoft.sqlserver.jdbc.TestUtils;
@@ -57,6 +62,59 @@ public class EnclaveTest extends AESetup {
     public void testBasicConnection(String serverName, String url, String protocol) throws Exception {
         setAEConnectionString(serverName, url, protocol);
         EnclavePackageTest.testBasicConnection(AETestConnectionString, protocol);
+    }
+
+    /**
+     * Exercises administrator-provisioned HGS signing trust through a real enclave-enabled query.
+     * Configure enclaveAttestationSigningCertificate in the test properties with the HGS signing bundle.
+     */
+    @ParameterizedTest
+    @MethodSource("enclaveParams")
+    public void testProvisionedHgsSigningCertificates(String serverName, String url, String protocol) throws Exception {
+        assumeTrue("HGS".equalsIgnoreCase(protocol));
+        String certificatePath = getConfiguredProperty("enclaveAttestationSigningCertificate");
+        assumeTrue(null != certificatePath && !certificatePath.isEmpty(),
+                "An independently provisioned HGS signing bundle is required.");
+        setAEConnectionString(serverName, url, protocol);
+        AETestConnectionString = TestUtils.addOrOverrideProperty(AETestConnectionString,
+                "enclaveAttestationSigningCertificate", certificatePath);
+        String table = AbstractSQLGenerator.escapeIdentifier(RandomUtil.getIdentifier("HgsSigningTrust"));
+        String query = "SELECT RANDOMIZEDVarchar FROM " + table + " WHERE RANDOMIZEDVarchar = ?";
+        try {
+            createTable(table, cekJks, varcharTableSimple);
+            try (Connection con = PrepUtil.getConnection(AETestConnectionString, AEInfo);
+                    PreparedStatement insert = con.prepareStatement("INSERT INTO " + table + " VALUES (?,?,?)");
+                    PreparedStatement select = con.prepareStatement(query)) {
+                for (int i = 1; i <= 3; i++) {
+                    insert.setString(i, "approved");
+                }
+                insert.executeUpdate();
+                select.setString(1, "approved");
+                try (ResultSet rs = select.executeQuery()) {
+                    assertTrue(rs.next());
+                    assertEquals("approved", rs.getString(1));
+                    assertFalse(rs.next());
+                }
+            }
+            if (url.regionMatches(true, 0, "http://", 0, 7)) {
+                // Removing signing trust must not reuse the pinned connection's cached enclave session.
+                String withoutBundle = TestUtils.removeProperty(AETestConnectionString,
+                        "enclaveAttestationSigningCertificate");
+                SQLServerException error = assertThrows(SQLServerException.class, () -> {
+                    try (Connection con = PrepUtil.getConnection(withoutBundle, AEInfo);
+                            PreparedStatement select = con.prepareStatement(query)) {
+                        select.setString(1, "approved");
+                        select.executeQuery().close();
+                    }
+                });
+                assertTrue(error.getMessage().contains("enclaveAttestationSigningCertificate"));
+            }
+        } finally {
+            try (Statement stmt = connection.createStatement()) {
+                TestUtils.dropTableIfExists(table, stmt);
+            }
+            setAEConnectionString(serverName, url, protocol);
+        }
     }
 
     /**
