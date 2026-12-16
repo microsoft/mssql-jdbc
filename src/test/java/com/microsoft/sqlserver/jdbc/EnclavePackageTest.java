@@ -5,12 +5,15 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.text.MessageFormat;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -476,6 +479,113 @@ public class EnclavePackageTest extends AbstractTest {
         } catch (Exception e) {
             fail(TestResource.getResource("R_unexpectedException") + e.getMessage());
         }
+    }
+
+    /*
+     * Extracts the signed statement (VBS enclave report) from an attestation response so the enclave identity can be
+     * modified and checked by validateEnclavePolicy directly. A modified statement would no longer verify against the
+     * health certificate signature, so the policy check is exercised on its own.
+     */
+    private static byte[] getSignedStatement(byte[] attestationResponse) {
+        ByteBuffer response = ByteBuffer.wrap(attestationResponse).order(ByteOrder.LITTLE_ENDIAN);
+        response.getInt(); // totalSize
+        int identitySize = response.getInt();
+        int healthReportSize = response.getInt();
+        int enclaveReportSize = response.getInt();
+
+        // Enclave Report Package: skip enclave PK and health cert, then read the package header.
+        ByteBuffer enclaveReportPackage = ByteBuffer
+                .wrap(attestationResponse, response.position() + identitySize + healthReportSize, enclaveReportSize)
+                .slice().order(ByteOrder.LITTLE_ENDIAN);
+        enclaveReportPackage.getInt(); // packageSize
+        enclaveReportPackage.getInt(); // version
+        enclaveReportPackage.getInt(); // signatureScheme
+        int signedStatementSize = enclaveReportPackage.getInt();
+        enclaveReportPackage.getInt(); // signatureSize
+        enclaveReportPackage.getInt(); // reserved
+
+        byte[] signedStatement = new byte[signedStatementSize];
+        enclaveReportPackage.get(signedStatement);
+        return signedStatement;
+    }
+
+    /*
+     * Writes a little-endian 32-bit value into the signed statement at the given offset.
+     */
+    private static void putInt(byte[] signedStatement, int offset, int value) {
+        ByteBuffer.wrap(signedStatement).order(ByteOrder.LITTLE_ENDIAN).putInt(offset, value);
+    }
+
+    /*
+     * Asserts that validateEnclavePolicy rejects the signed statement with the given error resource key.
+     */
+    private static void assertEnclavePolicyRejected(VSMAttestationResponse resp, byte[] signedStatement,
+            String expectedErrorKey) {
+        try {
+            resp.validateEnclavePolicy(signedStatement);
+            fail(TestResource.getResource("R_expectedExceptionNotThrown"));
+        } catch (SQLServerException e) {
+            assertTrue(e.getMessage().matches(TestUtils.formatErrorMsg(expectedErrorKey)));
+        }
+    }
+
+    /*
+     * Test that the report from the SQL Server enclave (the captured response) satisfies the enclave policy.
+     */
+    public static void testValidateEnclavePolicyGenuine() throws SQLServerException {
+        try {
+            VSMAttestationResponse resp = new VSMAttestationResponse(healthReportCertificate);
+            resp.validateEnclavePolicy(getSignedStatement(healthReportCertificate));
+        } catch (Exception e) {
+            fail(TestResource.getResource("R_unexpectedException") + e.getMessage());
+        }
+    }
+
+    /*
+     * Test that a report from a different enclave is rejected. Each identity field (OwnerId, AuthorId, FamilyId,
+     * ImageId) is changed in turn; a mismatch in any one of them must fail the policy check.
+     */
+    public static void testValidateEnclavePolicyForeignIdentity() throws SQLServerException {
+        VSMAttestationResponse resp = new VSMAttestationResponse(healthReportCertificate);
+        int[] identityFieldOffsets = {VSMAttestationResponse.OWNER_ID_OFFSET, VSMAttestationResponse.AUTHOR_ID_OFFSET,
+                VSMAttestationResponse.FAMILY_ID_OFFSET, VSMAttestationResponse.IMAGE_ID_OFFSET};
+        for (int offset : identityFieldOffsets) {
+            byte[] signedStatement = getSignedStatement(healthReportCertificate);
+            // Flip one byte of the identity field so it no longer matches the SQL Server enclave.
+            signedStatement[offset] ^= (byte) 0xFF;
+            assertEnclavePolicyRejected(resp, signedStatement, "R_InvalidEnclavePolicy");
+        }
+    }
+
+    /*
+     * Test that a report whose platform security version is below the minimum (1) is rejected.
+     */
+    public static void testValidateEnclavePolicyPlatformSvnTooLow() throws SQLServerException {
+        VSMAttestationResponse resp = new VSMAttestationResponse(healthReportCertificate);
+        byte[] signedStatement = getSignedStatement(healthReportCertificate);
+        putInt(signedStatement, VSMAttestationResponse.PLATFORM_SVN_OFFSET, 0);
+        assertEnclavePolicyRejected(resp, signedStatement, "R_InvalidEnclavePolicy");
+    }
+
+    /*
+     * Test that a report from a debuggable enclave (Flags = ENCLAVE_VBS_FLAG_DEBUG) is rejected even when its identity
+     * matches the SQL Server enclave.
+     */
+    public static void testValidateEnclavePolicyDebuggable() throws SQLServerException {
+        VSMAttestationResponse resp = new VSMAttestationResponse(healthReportCertificate);
+        byte[] signedStatement = getSignedStatement(healthReportCertificate);
+        putInt(signedStatement, VSMAttestationResponse.FLAGS_OFFSET, 1);
+        assertEnclavePolicyRejected(resp, signedStatement, "R_EnclaveDebuggable");
+    }
+
+    /*
+     * Test that a signed statement too short to contain the enclave identity is rejected.
+     */
+    public static void testValidateEnclavePolicyTruncated() throws SQLServerException {
+        VSMAttestationResponse resp = new VSMAttestationResponse(healthReportCertificate);
+        byte[] truncated = Arrays.copyOf(getSignedStatement(healthReportCertificate),
+                VSMAttestationResponse.ENCLAVE_IDENTITY_OFFSET + VSMAttestationResponse.ENCLAVE_IDENTITY_SIZE - 1);
+        assertEnclavePolicyRejected(resp, truncated, "R_InvalidEnclavePolicy");
     }
 
     /*

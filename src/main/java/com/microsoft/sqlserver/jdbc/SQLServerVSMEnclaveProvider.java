@@ -374,6 +374,96 @@ class VSMAttestationResponse extends BaseAttestationResponse {
 
         // Signature is verified; now confirm the enclave public key is the one committed to by the signed report.
         validateEnclavePublicKeyBinding(signedStatement);
+
+        // The health certificate attests the host, not a specific enclave: every VBS enclave on an attested host
+        // produces a report signed by the same key. Confirm the report came from the production SQL Server enclave
+        // before any session key is derived from it.
+        validateEnclavePolicy(signedStatement);
+    }
+
+    /*-
+     * Offsets of the ENCLAVE_IDENTITY fields within the signed statement (VBS_ENCLAVE_REPORT). The identity follows
+     * Report Size (4B), Report Version (4B) and Enclave Data (64B), and is laid out as:
+     *      OwnerId - 32B
+     *      UniqueId - 32B (varies per enclave build, not checked)
+     *      AuthorId - 32B
+     *      FamilyId - 16B
+     *      ImageId - 16B
+     *      EnclaveSvn - 4B
+     *      SecureKernelSvn - 4B
+     *      PlatformSvn - 4B
+     *      Flags - 4B
+     *      SigningLevel - 4B
+     *      Reserved - 4B
+     */
+    static final int ENCLAVE_IDENTITY_OFFSET = 72;
+    static final int ENCLAVE_IDENTITY_SIZE = 152;
+    static final int OWNER_ID_OFFSET = ENCLAVE_IDENTITY_OFFSET;
+    static final int AUTHOR_ID_OFFSET = ENCLAVE_IDENTITY_OFFSET + 64;
+    static final int FAMILY_ID_OFFSET = ENCLAVE_IDENTITY_OFFSET + 96;
+    static final int IMAGE_ID_OFFSET = ENCLAVE_IDENTITY_OFFSET + 112;
+    static final int ENCLAVE_SVN_OFFSET = ENCLAVE_IDENTITY_OFFSET + 128;
+    static final int SECURE_KERNEL_SVN_OFFSET = ENCLAVE_IDENTITY_OFFSET + 132;
+    static final int PLATFORM_SVN_OFFSET = ENCLAVE_IDENTITY_OFFSET + 136;
+    static final int FLAGS_OFFSET = ENCLAVE_IDENTITY_OFFSET + 140;
+
+    // Identity of the SQL Server Always Encrypted VBS enclave. Matches the expected policy used by
+    // Microsoft.Data.SqlClient (VirtualSecureModeEnclaveProviderBase.ExpectedPolicy).
+    private static final byte[] EXPECTED_OWNER_ID = {0x10, 0x20, 0x30, 0x40, 0x41, 0x31, 0x21, 0x11, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00};
+    private static final byte[] EXPECTED_AUTHOR_ID = {0x04, 0x37, (byte) 0xCA, (byte) 0xE2, 0x53, 0x7D, (byte) 0x8B,
+            (byte) 0x9B, 0x07, 0x76, (byte) 0xB6, 0x1B, 0x11, (byte) 0xE6, (byte) 0xCE, (byte) 0xD3, (byte) 0xD2, 0x32,
+            (byte) 0xE9, 0x30, (byte) 0x8F, 0x60, (byte) 0xE2, 0x1A, (byte) 0xDA, (byte) 0xB2, (byte) 0xFD, (byte) 0x91,
+            (byte) 0xE3, (byte) 0xDA, (byte) 0x95, (byte) 0x98};
+    private static final byte[] EXPECTED_FAMILY_ID = {(byte) 0xFE, (byte) 0xFE, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+    private static final byte[] EXPECTED_IMAGE_ID = {0x19, 0x17, 0x12, 0x00, 0x01, 0x05, 0x20, 0x13, 0x00, 0x05, 0x14,
+            0x03, 0x12, 0x01, 0x22, 0x05};
+
+    // Minimum security version numbers accepted; older builds are rejected.
+    private static final long MIN_ENCLAVE_SVN = 0;
+    private static final long MIN_SECURE_KERNEL_SVN = 0;
+    private static final long MIN_PLATFORM_SVN = 1;
+
+    // ENCLAVE_VBS_FLAG_NO_DEBUG: the enclave must not allow debugging.
+    private static final int EXPECTED_FLAGS = 0;
+
+    /*
+     * Verifies that the enclave identity in the signed report matches the SQL Server Always Encrypted enclave: the
+     * owner, author, family and image IDs must match, the security version numbers must meet the minimums, and the
+     * enclave must not be debuggable. Must only be called after the report signature has been verified.
+     */
+    void validateEnclavePolicy(byte[] signedStatement) throws SQLServerException {
+        if (null == signedStatement || signedStatement.length < ENCLAVE_IDENTITY_OFFSET + ENCLAVE_IDENTITY_SIZE) {
+            SQLServerException.makeFromDriverError(null, this, SQLServerResource.getResource("R_InvalidEnclavePolicy"),
+                    "0", false);
+        }
+
+        ByteBuffer statement = ByteBuffer.wrap(signedStatement).order(ByteOrder.LITTLE_ENDIAN);
+        // SVNs are unsigned 32-bit values.
+        long enclaveSvn = statement.getInt(ENCLAVE_SVN_OFFSET) & 0xFFFFFFFFL;
+        long secureKernelSvn = statement.getInt(SECURE_KERNEL_SVN_OFFSET) & 0xFFFFFFFFL;
+        long platformSvn = statement.getInt(PLATFORM_SVN_OFFSET) & 0xFFFFFFFFL;
+
+        if (!regionEquals(signedStatement, OWNER_ID_OFFSET, EXPECTED_OWNER_ID)
+                || !regionEquals(signedStatement, AUTHOR_ID_OFFSET, EXPECTED_AUTHOR_ID)
+                || !regionEquals(signedStatement, FAMILY_ID_OFFSET, EXPECTED_FAMILY_ID)
+                || !regionEquals(signedStatement, IMAGE_ID_OFFSET, EXPECTED_IMAGE_ID) || enclaveSvn < MIN_ENCLAVE_SVN
+                || secureKernelSvn < MIN_SECURE_KERNEL_SVN || platformSvn < MIN_PLATFORM_SVN) {
+            SQLServerException.makeFromDriverError(null, this, SQLServerResource.getResource("R_InvalidEnclavePolicy"),
+                    "0", false);
+        }
+
+        if (EXPECTED_FLAGS != statement.getInt(FLAGS_OFFSET)) {
+            SQLServerException.makeFromDriverError(null, this, SQLServerResource.getResource("R_EnclaveDebuggable"),
+                    "0", false);
+        }
+    }
+
+    // Compares expected.length bytes of src starting at offset with expected.
+    private static boolean regionEquals(byte[] src, int offset, byte[] expected) {
+        return MessageDigest.isEqual(Arrays.copyOfRange(src, offset, offset + expected.length), expected);
     }
 
     /*
