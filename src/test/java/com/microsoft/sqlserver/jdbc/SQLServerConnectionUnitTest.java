@@ -5,6 +5,7 @@
 package com.microsoft.sqlserver.jdbc;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -16,8 +17,10 @@ import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
@@ -31,6 +34,8 @@ import static org.mockito.Mockito.when;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
@@ -38,17 +43,27 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.Lock;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+
+import javax.sql.ConnectionEvent;
+import javax.sql.ConnectionEventListener;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.azure.core.credential.AccessToken;
 import com.azure.core.credential.TokenRequestContext;
@@ -73,6 +88,279 @@ public class SQLServerConnectionUnitTest {
 
     SQLServerConnection mockConnection;
     Logger mockLogger;
+
+    @ParameterizedTest
+    @CsvSource({"true, true", "true, false", "false, true", "false, false"})
+    void testFatalEventDuringPooledReset(boolean recoveryThread, boolean resetThrows) throws Exception {
+        SQLServerConnection physical = mock(SQLServerConnection.class);
+        SQLServerPooledConnection pooled = pooledConnection(physical);
+        Connection original = pooled.getConnection();
+        SQLServerException fatal = new SQLServerException("Recovery failed", null);
+        AtomicInteger errors = new AtomicInteger();
+        AtomicReference<Thread> eventThread = new AtomicReference<>();
+        Thread caller = Thread.currentThread();
+        Lock checkoutLock = pooledCheckoutLock(pooled);
+        ExecutorService recovery = Executors.newSingleThreadExecutor();
+        pooled.addConnectionEventListener(new ConnectionEventListener() {
+            @Override
+            public void connectionClosed(ConnectionEvent event) {
+                throw new AssertionError("Fatal errors must not return a connection to the pool");
+            }
+
+            @Override
+            public void connectionErrorOccurred(ConnectionEvent event) {
+                assertSame(pooled, event.getSource());
+                assertSame(fatal, event.getSQLException());
+                assertTrue(assertDoesNotThrow(() -> recovery.submit(() -> {
+                    if (checkoutLock.tryLock()) {
+                        checkoutLock.unlock();
+                        return true;
+                    }
+                    return false;
+                }).get(2, TimeUnit.SECONDS)), "Listeners must run after releasing the checkout lock");
+                eventThread.set(Thread.currentThread());
+                errors.incrementAndGet();
+            }
+        });
+        try {
+            doAnswer(invocation -> {
+                if (recoveryThread) {
+                    Future<?> notification = recovery.submit(() -> pooled.notifyEvent(fatal));
+                    try {
+                        notification.get(2, TimeUnit.SECONDS);
+                    } catch (TimeoutException e) {
+                        // Unwind checkout so a failing regression can release its lock and terminate.
+                        throw new AssertionError("Recovery notification blocked on the pooled checkout lock", e);
+                    }
+                } else {
+                    pooled.notifyEvent(fatal);
+                }
+                if (resetThrows) {
+                    throw fatal;
+                }
+                return null;
+            }).when(physical).resetPooledConnection();
+
+            assertSame(fatal, assertThrows(SQLServerException.class, pooled::getConnection));
+            assertTrue(original.isClosed());
+            assertEquals(1, errors.get());
+            assertSame(caller, eventThread.get());
+            verify(physical, times(1)).setAssociatedProxy(any(SQLServerConnectionPoolProxy.class));
+        } finally {
+            recovery.shutdown();
+            assertTrue(recovery.awaitTermination(5, TimeUnit.SECONDS), "Recovery thread did not terminate");
+            pooled.close();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"defaultTransactionIsolation", "quotedIdentifier", "concatNullYieldsNull"})
+    void testPooledResetWithFatalReconnectFailure(String property) throws Exception {
+        SQLServerConnection physical = spy(new SQLServerConnection("test"));
+        TDSChannel channel = mock(TDSChannel.class);
+        setConnectionField(physical, "tdsChannel", channel);
+        setConnectionField(physical, "connectRetryCount", 1);
+        physical.activeConnectionProperties = new Properties();
+        physical.activeConnectionProperties.setProperty("maxResultBuffer", "-1");
+        physical.activeConnectionProperties.setProperty(property,
+                "defaultTransactionIsolation".equals(property) ? "READ_COMMITTED" : "ON");
+        doNothing().when(physical).checkClosed();
+        doNothing().when(physical).doSecurityCheck();
+        doReturn(true).when(physical).isConnectionDead();
+
+        IdleConnectionResiliency recovery = new IdleConnectionResiliency(physical);
+        recovery.setConnectionRecoveryNegotiated(true);
+        recovery.setConnectionRecoveryPossible(true);
+        SessionStateTable sessionState = mock(SessionStateTable.class);
+        when(sessionState.isSessionRecoverable()).thenReturn(true);
+        recovery.setSessionStateTable(sessionState);
+        setConnectionField(physical, "sessionRecovery", recovery);
+
+        SQLServerPooledConnection pooled = pooledConnection(physical);
+        setConnectionField(physical, "pooledConnectionParent", pooled);
+        Connection original = pooled.getConnection();
+        ConnectionEventListener listener = mock(ConnectionEventListener.class);
+        pooled.addConnectionEventListener(listener);
+        AtomicReference<Thread> recoveryThread = new AtomicReference<>();
+        ExecutorService checkout = Executors.newSingleThreadExecutor();
+        Future<Connection> result = null;
+        try {
+            // Inject only the reconnect failure; reset, command scheduling, recovery and notification stay real.
+            doAnswer(invocation -> {
+                recoveryThread.set(Thread.currentThread());
+                assertTrue(Thread.currentThread() instanceof ReconnectThread);
+                assertTrue(recovery.isReconnectRunning());
+                physical.terminate(SQLServerException.DRIVER_ERROR_SSL_FAILED, "Injected reconnect TLS failure");
+                return null;
+            }).when(physical).connect(null, pooled);
+
+            result = checkout.submit(pooled::getConnection);
+            Future<Connection> pendingCheckout = result;
+            ExecutionException failure = assertThrows(ExecutionException.class,
+                    () -> pendingCheckout.get(5, TimeUnit.SECONDS),
+                    "Checkout must report recovery failure instead of deadlocking");
+            assertTrue(failure.getCause() instanceof SQLServerException);
+            SQLServerException fatal = (SQLServerException) failure.getCause();
+            assertEquals(SQLServerException.DRIVER_ERROR_SSL_FAILED, fatal.getDriverErrorCode());
+            assertSame(fatal, recovery.getReconnectException());
+            assertFalse(recovery.isReconnectRunning());
+            assertNotNull(recoveryThread.get());
+            assertEquals(Thread.State.TERMINATED, recoveryThread.get().getState());
+            assertTrue(original.isClosed());
+            verify(listener).connectionErrorOccurred(
+                    argThat(event -> event.getSource() == pooled && event.getSQLException() == fatal));
+            verify(listener, never()).connectionClosed(any(ConnectionEvent.class));
+            verify(physical).resetPooledConnection();
+            if ("defaultTransactionIsolation".equals(property)) {
+                verify(physical).setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+            } else {
+                verify(physical, never()).setTransactionIsolation(anyInt());
+            }
+            verify(physical).executeCommand(any(TDSCommand.class));
+            verify(physical).connect(null, pooled);
+            verify(physical, times(1)).setAssociatedProxy(any(SQLServerConnectionPoolProxy.class));
+            verify(channel, never()).getWriter();
+        } finally {
+            // Interrupt the real join on regression so checkout releases its lock and recovery can finish.
+            if (null != result) {
+                result.cancel(true);
+            }
+            checkout.shutdownNow();
+            assertTrue(checkout.awaitTermination(5, TimeUnit.SECONDS), "Checkout thread did not terminate");
+            Thread reconnect = recoveryThread.get();
+            if (null != reconnect) {
+                reconnect.join(5000);
+                assertFalse(reconnect.isAlive(), "Recovery thread did not terminate");
+            }
+            pooled.close();
+        }
+    }
+
+    @Test
+    void testNonfatalResetFailurePreservesHandleAndDoesNotNotify() throws Exception {
+        SQLServerConnection physical = mock(SQLServerConnection.class);
+        SQLServerPooledConnection pooled = pooledConnection(physical);
+        try {
+            Connection original = pooled.getConnection();
+            ConnectionEventListener listener = mock(ConnectionEventListener.class);
+            pooled.addConnectionEventListener(listener);
+            SQLServerException failure = new SQLServerException("Reset failed", null);
+            doThrow(failure).when(physical).resetPooledConnection();
+
+            assertSame(failure, assertThrows(SQLServerException.class, pooled::getConnection));
+            assertFalse(original.isClosed());
+            verify(listener, never()).connectionErrorOccurred(any(ConnectionEvent.class));
+            verify(listener, never()).connectionClosed(any(ConnectionEvent.class));
+
+            pooled.notifyEvent(failure);
+            assertTrue(original.isClosed());
+            verify(listener).connectionErrorOccurred(any(ConnectionEvent.class));
+        } finally {
+            pooled.close();
+        }
+    }
+
+    @Test
+    void testNormalCheckoutInvalidatesHandleWithoutClosedEvent() throws Exception {
+        SQLServerConnection physical = mock(SQLServerConnection.class);
+        SQLServerPooledConnection pooled = pooledConnection(physical);
+        try {
+            Connection original = pooled.getConnection();
+            ConnectionEventListener listener = mock(ConnectionEventListener.class);
+            pooled.addConnectionEventListener(listener);
+            pooled.addConnectionEventListener(null);
+            Connection replacement = pooled.getConnection();
+
+            assertTrue(original.isClosed());
+            assertFalse(replacement.isClosed());
+            verify(physical).resetPooledConnection();
+            verify(listener, never()).connectionClosed(any(ConnectionEvent.class));
+            verify(listener, never()).connectionErrorOccurred(any(ConnectionEvent.class));
+
+            pooled.notifyEvent(null);
+            verify(listener).connectionClosed(any(ConnectionEvent.class));
+            verify(listener, never()).connectionErrorOccurred(any(ConnectionEvent.class));
+        } finally {
+            pooled.close();
+        }
+    }
+
+    @Test
+    void testResetKeepsCheckoutSerialized() throws Exception {
+        SQLServerConnection physical = mock(SQLServerConnection.class);
+        ExecutorService contender = Executors.newSingleThreadExecutor();
+        SQLServerPooledConnection pooled = pooledConnection(physical);
+        try {
+            pooled.getConnection();
+            Lock checkoutLock = pooledCheckoutLock(pooled);
+            doAnswer(invocation -> {
+                Future<Boolean> acquired = contender.submit(() -> {
+                    if (checkoutLock.tryLock()) {
+                        checkoutLock.unlock();
+                        return true;
+                    }
+                    return false;
+                });
+                assertFalse(acquired.get(2, TimeUnit.SECONDS),
+                        "Competing checkout and close must remain excluded during reset");
+                return null;
+            }).when(physical).resetPooledConnection();
+
+            pooled.getConnection();
+            verify(physical).resetPooledConnection();
+        } finally {
+            contender.shutdown();
+            assertTrue(contender.awaitTermination(5, TimeUnit.SECONDS));
+            pooled.close();
+        }
+    }
+
+    @Test
+    void testDeferredFatalEventsAreNotLost() throws Exception {
+        SQLServerConnection physical = mock(SQLServerConnection.class);
+        SQLServerPooledConnection pooled = pooledConnection(physical);
+        try {
+            Connection original = pooled.getConnection();
+            AtomicInteger errors = new AtomicInteger();
+            SQLServerException first = new SQLServerException("First fatal error", null);
+            SQLServerException second = new SQLServerException("Second fatal error", null);
+            pooled.addConnectionEventListener(new ConnectionEventListener() {
+                @Override
+                public void connectionClosed(ConnectionEvent event) {
+                    throw new AssertionError("Unexpected close event");
+                }
+
+                @Override
+                public void connectionErrorOccurred(ConnectionEvent event) {
+                    assertTrue(assertDoesNotThrow(original::isClosed));
+                    assertSame(0 == errors.getAndIncrement() ? first : second, event.getSQLException());
+                }
+            });
+            doAnswer(invocation -> {
+                pooled.notifyEvent(first);
+                pooled.notifyEvent(second);
+                return null;
+            }).when(physical).resetPooledConnection();
+
+            assertSame(first, assertThrows(SQLServerException.class, pooled::getConnection));
+            assertEquals(2, errors.get());
+            assertTrue(original.isClosed());
+        } finally {
+            pooled.close();
+        }
+    }
+
+    private SQLServerPooledConnection pooledConnection(SQLServerConnection physical) throws SQLException {
+        SQLServerDataSource source = mock(SQLServerDataSource.class);
+        when(source.getConnectionInternal(any(), any(), any())).thenReturn(physical);
+        return new SQLServerPooledConnection(source, null, null);
+    }
+
+    private Lock pooledCheckoutLock(SQLServerPooledConnection pooled) throws Exception {
+        Field field = SQLServerPooledConnection.class.getDeclaredField("lock");
+        field.setAccessible(true);
+        return (Lock) field.get(pooled);
+    }
 
     /*
      * Regression tests for issue #2999: a transient Managed Identity credential retrieval failure must not become
