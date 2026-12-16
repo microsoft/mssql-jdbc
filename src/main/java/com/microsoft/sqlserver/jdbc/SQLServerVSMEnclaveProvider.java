@@ -339,6 +339,11 @@ class VSMAttestationResponse extends BaseAttestationResponse {
          *      ??? - 720B
          * Signature Blob - signatureSize bytes
          */
+        if (null == enclaveReportPackage || enclaveReportPackage.length < 24) {
+            SQLServerException.makeFromDriverError(null, this,
+                    SQLServerResource.getResource("R_EnclavePackageLengthError"), "0", false);
+        }
+
         ByteBuffer enclaveReportPackageBuffer = ByteBuffer.wrap(enclaveReportPackage).order(ByteOrder.LITTLE_ENDIAN);
         int packageSize = enclaveReportPackageBuffer.getInt();
         enclaveReportPackageBuffer.getInt(); // version

@@ -112,6 +112,14 @@ class VSMAttestationResponseTest {
     }
 
     @Test
+    // The captured production report verifies the wire-layout offsets independently of this test's report builder.
+    void capturedSqlServerReportPassesFullSignatureAndPolicyValidation() throws Exception {
+        VSMAttestationResponse response = new VSMAttestationResponse(EnclavePackageTest.getHealthReportCertificate());
+
+        assertDoesNotThrow(response::validateStatementSignature);
+    }
+
+    @Test
     // Each pinned identity field must be checked after signature and key-binding verification.
     void signedReportWithForeignIdentityFieldsIsRejectedByFullValidator() throws Exception {
         int[] identityFieldOffsets = {VSMAttestationResponse.OWNER_ID_OFFSET, VSMAttestationResponse.AUTHOR_ID_OFFSET,
@@ -146,6 +154,27 @@ class VSMAttestationResponseTest {
 
         assertRejected(shortReport, "R_InvalidSignedStatement");
         assertRejected(oversizedReport, "R_InvalidSignedStatement");
+    }
+
+    @Test
+    // Package framing is not covered by the report signature, so its declared size must match the actual package.
+    void mismatchedPackageSizeIsRejected() throws Exception {
+        byte[] responseBytes = createResponse(224, -1, 1, 0);
+        int packageOffset = 16 + ENCLAVE_PUBLIC_KEY.length + healthCertificate.length;
+        int packageSize = ByteBuffer.wrap(responseBytes).order(ByteOrder.LITTLE_ENDIAN).getInt(packageOffset);
+        ByteBuffer.wrap(responseBytes).order(ByteOrder.LITTLE_ENDIAN).putInt(packageOffset, packageSize - 1);
+        VSMAttestationResponse response = new VSMAttestationResponse(responseBytes);
+
+        assertRejected(response, "R_EnclavePackageLengthError");
+    }
+
+    @Test
+    // A truncated package header must fail with the driver's parse error rather than BufferUnderflowException.
+    void truncatedPackageHeaderIsRejected() throws Exception {
+        VSMAttestationResponse response = new VSMAttestationResponse(createResponse(224, -1, 1, 0));
+        field(VSMAttestationResponse.class, "enclaveReportPackage").set(response, new byte[23]);
+
+        assertRejected(response, "R_EnclavePackageLengthError");
     }
 
     @Test
