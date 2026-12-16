@@ -52,6 +52,68 @@ class PerformanceLogCallbackTest extends AbstractTest {
 
     private static final String tableName = RandomUtil.getIdentifier("BatchPerfTest");
 
+    @Test
+    void testLifecycleBoundariesPreserveScopeIdentity() throws Exception {
+        List<PerformanceLogEvent> events = new ArrayList<>();
+        PerformanceLogCallback callback = new PerformanceLogCallback() {
+            @Override
+            public void publish(PerformanceLogEvent event) {
+                events.add(event);
+            }
+
+            @Override
+            public void publish(PerformanceActivity activity, int connectionId, long duration, Exception exception) {}
+
+            @Override
+            public void publish(PerformanceActivity activity, int connectionId, int statementId, long duration,
+                    Exception exception) {}
+        };
+        SQLServerDriver.registerPerformanceLogCallback(callback);
+        SQLServerConnection connection = new SQLServerConnection("test");
+        try (PerformanceLog.Scope scope = PerformanceLog.createScope(perfLoggerConnection, connection,
+                PerformanceActivity.CONNECTION)) {
+            assertEquals(1, events.size());
+        }
+        assertEquals(2, events.size());
+        assertEquals(PerformanceLogEvent.Type.START, events.get(0).getType());
+        assertEquals(PerformanceLogEvent.Type.END, events.get(1).getType());
+        assertEquals(events.get(0).getScopeId(), events.get(1).getScopeId());
+    }
+
+    @Test
+    void testLifecycleChildFailurePropagatesToConnection() throws Exception {
+        List<PerformanceLogEvent> events = new ArrayList<>();
+        PerformanceLogCallback callback = new PerformanceLogCallback() {
+            @Override
+            public void publish(PerformanceLogEvent event) {
+                events.add(event);
+            }
+
+            @Override
+            public void publish(PerformanceActivity activity, int connectionId, long duration, Exception exception) {}
+
+            @Override
+            public void publish(PerformanceActivity activity, int connectionId, int statementId, long duration,
+                    Exception exception) {}
+        };
+        SQLServerDriver.registerPerformanceLogCallback(callback);
+        SQLServerConnection connection = new SQLServerConnection("test");
+        Exception failure = new IOException("connection failure");
+        try (PerformanceLog.Scope root = PerformanceLog.createScope(perfLoggerConnection, connection,
+                PerformanceActivity.CONNECTION)) {
+            try (PerformanceLog.Scope child = PerformanceLog.createScope(perfLoggerConnection, connection,
+                    PerformanceActivity.PRELOGIN)) {
+                child.setException(failure);
+            }
+            root.setException(failure);
+        }
+        assertEquals(4, events.size());
+        assertEquals(events.get(0).getScopeId(), events.get(1).getParentScopeId());
+        assertEquals(events.get(1).getScopeId(), events.get(2).getScopeId());
+        assertEquals(events.get(0).getScopeId(), events.get(3).getScopeId());
+        assertEquals("prelogin", events.get(3).getFailurePhase());
+    }
+
     @BeforeEach
     void setUp() throws IOException {
         // Create file handler for each test

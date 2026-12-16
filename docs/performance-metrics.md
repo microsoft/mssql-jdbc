@@ -6,6 +6,12 @@ This document describes the performance metrics instrumentation in the JDBC driv
 
 The driver provides fine-grained performance tracking for both connection and statement operations. Metrics are published via `PerformanceLogCallback` (if registered) and/or logged via Java logging.
 
+### Lifecycle Events
+
+Callbacks can override `publish(PerformanceLogEvent)` to receive connection and statement lifecycle START and END events. Events carry scope and parent IDs, timestamps, duration, and approved metadata. Lifecycle event times use nanoseconds regardless of `useNanoseconds()`; the existing duration callbacks retain their configured units.
+
+Event exceptions and callback-scoped SQL can contain sensitive data. Handle them only within a trusted process and sanitize or discard them before asynchronous storage or export. Callback implementations should return promptly; the driver isolates callback failures from SQL operations.
+
 ## Configuration
 
 Performance metrics can be enabled via two mechanisms:
