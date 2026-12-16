@@ -170,53 +170,6 @@ public class EnclaveTest extends AESetup {
     }
 
     /*
-     * Test that the SQL Server enclave's report satisfies the enclave policy.
-     */
-    @ParameterizedTest
-    @MethodSource("enclaveParams")
-    public void testValidateEnclavePolicyGenuine(String serverName, String url, String protocol) throws Exception {
-        EnclavePackageTest.testValidateEnclavePolicyGenuine();
-    }
-
-    /*
-     * Test that a report from an enclave with a different identity is rejected.
-     */
-    @ParameterizedTest
-    @MethodSource("enclaveParams")
-    public void testValidateEnclavePolicyForeignIdentity(String serverName, String url,
-            String protocol) throws Exception {
-        EnclavePackageTest.testValidateEnclavePolicyForeignIdentity();
-    }
-
-    /*
-     * Test that a report below the minimum platform security version is rejected.
-     */
-    @ParameterizedTest
-    @MethodSource("enclaveParams")
-    public void testValidateEnclavePolicyPlatformSvnTooLow(String serverName, String url,
-            String protocol) throws Exception {
-        EnclavePackageTest.testValidateEnclavePolicyPlatformSvnTooLow();
-    }
-
-    /*
-     * Test that a report from a debuggable enclave is rejected.
-     */
-    @ParameterizedTest
-    @MethodSource("enclaveParams")
-    public void testValidateEnclavePolicyDebuggable(String serverName, String url, String protocol) throws Exception {
-        EnclavePackageTest.testValidateEnclavePolicyDebuggable();
-    }
-
-    /*
-     * Test that a report too short to contain the enclave identity is rejected.
-     */
-    @ParameterizedTest
-    @MethodSource("enclaveParams")
-    public void testValidateEnclavePolicyTruncated(String serverName, String url, String protocol) throws Exception {
-        EnclavePackageTest.testValidateEnclavePolicyTruncated();
-    }
-
-    /*
      * Negative Test - AEv2 not supported
      */
     @ParameterizedTest

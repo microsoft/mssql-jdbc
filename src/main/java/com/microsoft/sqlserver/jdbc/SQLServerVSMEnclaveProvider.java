@@ -66,31 +66,36 @@ public class SQLServerVSMEnclaveProvider implements ISQLServerEnclaveProvider {
     public ArrayList<byte[]> createEnclaveSession(SQLServerConnection connection, SQLServerStatement statement,
             String userSql, String preparedTypeDefinitions, Parameter[] params,
             ArrayList<String> parameterNames) throws SQLServerException {
-        // Check if the session exists in our cache
-        StringBuilder keyLookup = new StringBuilder(connection.getServerName()).append(connection.getCatalog())
-                .append(attestationUrl);
-        EnclaveCacheEntry entry = enclaveCache.getSession(keyLookup.toString());
-        if (null != entry) {
-            this.enclaveSession = entry.getEnclaveSession();
-            this.vsmParams = (VSMAttestationParameters) entry.getBaseAttestationRequest();
-        }
-        ArrayList<byte[]> b = describeParameterEncryption(connection, statement, userSql, preparedTypeDefinitions,
-                params, parameterNames);
-        if (connection.enclaveEstablished()) {
-            return b;
-        } else if (null != hgsResponse && !connection.enclaveEstablished()) {
-
-            // If not, set it up
-            try {
-                enclaveSession = new EnclaveSession(hgsResponse.getSessionID(),
-                        vsmParams.createSessionSecret(hgsResponse.getDHpublicKey()));
-                enclaveCache.addEntry(connection.getServerName(), connection.getCatalog(),
-                        connection.enclaveAttestationUrl, vsmParams, enclaveSession);
-            } catch (GeneralSecurityException e) {
-                SQLServerException.makeFromDriverError(connection, this, e.getLocalizedMessage(), "0", false, e);
+        // A pending response belongs to this attempt; retries may have cached parameter metadata.
+        hgsResponse = null;
+        try {
+            // Check if the session exists in our cache
+            StringBuilder keyLookup = new StringBuilder(connection.getServerName()).append(connection.getCatalog())
+                    .append(attestationUrl);
+            EnclaveCacheEntry entry = enclaveCache.getSession(keyLookup.toString());
+            if (null != entry) {
+                this.enclaveSession = entry.getEnclaveSession();
+                this.vsmParams = (VSMAttestationParameters) entry.getBaseAttestationRequest();
             }
+            ArrayList<byte[]> b = describeParameterEncryption(connection, statement, userSql, preparedTypeDefinitions,
+                    params, parameterNames);
+            if (connection.enclaveEstablished()) {
+                return b;
+            } else if (null != hgsResponse && !connection.enclaveEstablished()) {
+                try {
+                    enclaveSession = new EnclaveSession(hgsResponse.getSessionID(),
+                            vsmParams.createSessionSecret(hgsResponse.getDHpublicKey()));
+                    enclaveCache.addEntry(connection.getServerName(), connection.getCatalog(),
+                            connection.enclaveAttestationUrl, vsmParams, enclaveSession);
+                } catch (GeneralSecurityException e) {
+                    SQLServerException.makeFromDriverError(connection, this, e.getLocalizedMessage(), "0", false, e);
+                }
+            }
+            return b;
+        } finally {
+            // Do not retain a response across failures or session-key derivation attempts.
+            hgsResponse = null;
         }
-        return b;
     }
 
     @Override
@@ -108,16 +113,14 @@ public class SQLServerVSMEnclaveProvider implements ISQLServerEnclaveProvider {
         return enclaveSession;
     }
 
-    private void validateAttestationResponse() throws SQLServerException {
-        if (null != hgsResponse) {
-            try {
-                byte[] attestationCerts = getAttestationCertificates();
-                hgsResponse.validateCert(attestationCerts);
-                hgsResponse.validateStatementSignature();
-                hgsResponse.validateDHPublicKey();
-            } catch (IOException | GeneralSecurityException e) {
-                SQLServerException.makeFromDriverError(null, this, e.getLocalizedMessage(), "0", false, e);
-            }
+    private void validateAttestationResponse(VSMAttestationResponse response) throws SQLServerException {
+        try {
+            byte[] attestationCerts = getAttestationCertificates();
+            response.validateCert(attestationCerts);
+            response.validateStatementSignature();
+            response.validateDHPublicKey();
+        } catch (IOException | GeneralSecurityException e) {
+            SQLServerException.makeFromDriverError(null, this, e.getLocalizedMessage(), "0", false, e);
         }
     }
 
@@ -161,8 +164,9 @@ public class SQLServerVSMEnclaveProvider implements ISQLServerEnclaveProvider {
 
         ArrayList<byte[]> enclaveRequestedCEKs = new ArrayList<>();
         try (PreparedStatement stmt = connection.prepareStatement(connection.enclaveEstablished() ? SDPE1 : SDPE2)) {
-            // Check the cache for metadata for Always Encrypted versions 1 and 3, when there are parameters to check.
-            if (connection.getServerColumnEncryptionVersion() == ColumnEncryptionVersion.AE_V2 || params == null
+            // Until an enclave session is established, cached metadata must not skip fresh attestation on a retry.
+            if (!connection.enclaveEstablished()
+                    || connection.getServerColumnEncryptionVersion() == ColumnEncryptionVersion.AE_V2 || params == null
                     || params.length == 0 || !ParameterMetaDataCache.getQueryMetadata(params, parameterNames,
                             connection, statement, userSql)) {
                 try (ResultSet rs = connection.enclaveEstablished() ? executeSDPEv1(stmt, userSql,
@@ -178,9 +182,10 @@ public class SQLServerVSMEnclaveProvider implements ISQLServerEnclaveProvider {
                     if (connection.isAEv2() && stmt.getMoreResults()) {
                         try (ResultSet hgsRs = (SQLServerResultSet) stmt.getResultSet()) {
                             if (hgsRs.next()) {
-                                hgsResponse = new VSMAttestationResponse(hgsRs.getBytes(1));
-                                // This validates and establishes the enclave session if valid
-                                validateAttestationResponse();
+                                VSMAttestationResponse response = new VSMAttestationResponse(hgsRs.getBytes(1));
+                                // Retain a session candidate only after all certificate, report, and DH checks pass.
+                                validateAttestationResponse(response);
+                                hgsResponse = response;
                             } else {
                                 SQLServerException.makeFromDriverError(null, this,
                                         SQLServerException.getErrString("R_UnableRetrieveParameterMetadata"), "0",
@@ -335,12 +340,19 @@ class VSMAttestationResponse extends BaseAttestationResponse {
          * Signature Blob - signatureSize bytes
          */
         ByteBuffer enclaveReportPackageBuffer = ByteBuffer.wrap(enclaveReportPackage).order(ByteOrder.LITTLE_ENDIAN);
-        enclaveReportPackageBuffer.getInt(); // packageSize
+        int packageSize = enclaveReportPackageBuffer.getInt();
         enclaveReportPackageBuffer.getInt(); // version
         enclaveReportPackageBuffer.getInt(); // signatureScheme
         int signedStatementSize = enclaveReportPackageBuffer.getInt();
         int signatureSize = enclaveReportPackageBuffer.getInt();
         enclaveReportPackageBuffer.getInt(); // reserved
+
+        long expectedPackageSize = 24L + signedStatementSize + signatureSize;
+        if (signedStatementSize < ENCLAVE_IDENTITY_OFFSET + ENCLAVE_IDENTITY_SIZE || signatureSize < 0
+                || packageSize != expectedPackageSize || packageSize != enclaveReportPackage.length) {
+            SQLServerException.makeFromDriverError(null, this,
+                    SQLServerResource.getResource("R_EnclavePackageLengthError"), "0", false);
+        }
 
         byte[] signedStatement = new byte[signedStatementSize];
         enclaveReportPackageBuffer.get(signedStatement, 0, signedStatementSize);
@@ -368,6 +380,13 @@ class VSMAttestationResponse extends BaseAttestationResponse {
         sig.initVerify(healthCert);
         sig.update(signedStatement);
         if (!sig.verify(signatureBlob)) {
+            SQLServerException.makeFromDriverError(null, this,
+                    SQLServerResource.getResource("R_InvalidSignedStatement"), "0", false);
+        }
+
+        // The signed report must declare all identity bytes as part of the report, not only in trailing signed data.
+        long reportSize = ByteBuffer.wrap(signedStatement).order(ByteOrder.LITTLE_ENDIAN).getInt() & 0xFFFFFFFFL;
+        if (reportSize < ENCLAVE_IDENTITY_OFFSET + ENCLAVE_IDENTITY_SIZE || reportSize > signedStatement.length) {
             SQLServerException.makeFromDriverError(null, this,
                     SQLServerResource.getResource("R_InvalidSignedStatement"), "0", false);
         }
