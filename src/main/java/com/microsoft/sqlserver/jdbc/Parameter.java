@@ -540,6 +540,11 @@ final class Parameter {
             // skip it if is (character types or binary type) & is output parameter && value is already set,
             if ((!(jdbcType.isTextual() || jdbcType.isBinary())) || !(this.isOutput()) || (this.valueLength == 0)) {
                 this.valueLength = Util.getValueLengthBaseOnJavaType(value, javaType, precision, scale, jdbcType);
+                if (null != value && JavaType.STRING == javaType && (JDBCType.CHAR == jdbcType
+                        || JDBCType.VARCHAR == jdbcType || JDBCType.LONGVARCHAR == jdbcType)) {
+                    // AE parameter declarations must use encoded byte counts even when SSPAU re-tags the DTV.
+                    this.valueLength = ((String) value).getBytes(con.getDatabaseCollation().getCharset()).length;
+                }
             }
 
             if (null != scale) {
