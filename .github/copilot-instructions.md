@@ -44,6 +44,14 @@ The project includes:
 - Suggest CHANGELOG entries for fixes in `CHANGELOG.md`.
 - Tag reviewers based on area of change.
 
+## 🔍 Reviewing Pull Requests
+
+- Before reviewing any PR or diff, read `review-process.md` and `.github/prompts/code-review.prompt.md` in full and apply them (see the `pr-review` skill in `.github/skills/pr-review/`). These files are not loaded automatically.
+- Review the changes, not the design; raise design alternatives as discussion items, not blockers.
+- Breaking changes require an opt-out only when they are not security fixes; security fixes still need documentation and a migration path.
+- Check whether the change affects existing integration tests, including externally configured ones (HGS, Kerberos, fedAuth), and require evidence they were run.
+- Expect guarded logging for new behavior that will need support diagnosis, and say so in the review if you reviewed only part of the change.
+
 ## 🧠 Contextual Awareness
 
 - All source code is in `src/main/java/com/microsoft/sqlserver/jdbc/`. Follow the package structure described in `.github/instructions/architecture.instructions.md`.
@@ -62,5 +70,5 @@ The project includes:
 ## 📝 Notes
 
 - Follow `Coding_Guidelines.md` for code style and `coding-best-practices.md` for engineering practices.
-- Follow `review-process.md` for PR review guidelines.
+- When reviewing PRs, read and follow `review-process.md` (see "Reviewing Pull Requests" above).
 - Regularly review and update documentation to ensure it reflects the current state of the project.
