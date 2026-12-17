@@ -5,9 +5,15 @@
 
 package com.microsoft.sqlserver.jdbc.datatypes;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedWriter;
@@ -18,6 +24,12 @@ import java.io.FileWriter;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.Reader;
+import java.io.StringReader;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -29,21 +41,166 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.Arrays;
 
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.platform.runner.JUnitPlatform;
 import org.junit.runner.RunWith;
 
 import com.microsoft.sqlserver.jdbc.RandomUtil;
+import com.microsoft.sqlserver.jdbc.SQLServerConnection;
+import com.microsoft.sqlserver.jdbc.SQLServerDataSource;
+import com.microsoft.sqlserver.jdbc.SQLServerPreparedStatement;
+import com.microsoft.sqlserver.jdbc.SQLServerStatementColumnEncryptionSetting;
 import com.microsoft.sqlserver.jdbc.TestUtils;
 import com.microsoft.sqlserver.testframework.AbstractSQLGenerator;
 import com.microsoft.sqlserver.testframework.AbstractTest;
 import com.microsoft.sqlserver.testframework.Constants;
 import com.microsoft.sqlserver.testframework.vectorJsonTest;
+
+
+// Separate Jupiter test class keeps packet tests independent of AbstractTest's database lifecycle.
+class JSONRpcUnitTest {
+    private static final String JDBC_PACKAGE = "com.microsoft.sqlserver.jdbc.";
+    private SQLServerConnection connection;
+
+    @BeforeEach
+    void setup() throws Exception {
+        connection = mock(SQLServerConnection.class);
+        when(internalMethod(SQLServerConnection.class, "getResponseBuffering").invoke(connection))
+                .thenReturn("adaptive");
+        when(connection.getPrepareMethod()).thenReturn("prepexec");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false,3", "true,3", "false,4", "true,4"})
+    void testNativeJsonPreservesTypeAcrossLengthsAndRebinding(boolean unicode, int overload) throws Exception {
+        when((Boolean) internalMethod(SQLServerConnection.class, "getServerSupportsJSON").invoke(connection))
+                .thenReturn(true);
+        Method unicodeSetting = internalMethod(SQLServerConnection.class, "sendStringParametersAsUnicode");
+        when((Boolean) unicodeSetting.invoke(connection)).thenReturn(unicode);
+        try (SQLServerPreparedStatement statement = prepare()) {
+            for (int length : new int[] {3999, 4000, 4001, 9000, 2, 0}) {
+                char[] chars = new char[Math.max(0, length - 8)];
+                Arrays.fill(chars, 'x');
+                String value = length == 0 ? null : length == 2 ? "{}" : "{\"v\":\"" + new String(chars) + "\"}";
+                if (overload == 3) {
+                    statement.setObject(1, value, microsoft.sql.Types.JSON);
+                } else {
+                    statement.setObject(1, value, microsoft.sql.Types.JSON, 0);
+                }
+                assertEquals("json", typeDefinition(statement));
+                assertEquals(microsoft.sql.Types.JSON, jdbcType(statement));
+            }
+            statement.setNull(1, microsoft.sql.Types.JSON);
+            assertEquals("json", typeDefinition(statement));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void testJsonBindingWithoutNegotiationKeepsTextFallback(boolean unicode) throws Exception {
+        Class<?> collationType = Class.forName(JDBC_PACKAGE + "SQLCollation");
+        Object collation = mock(collationType);
+        when(internalMethod(collationType, "getCharset").invoke(collation)).thenReturn(StandardCharsets.UTF_8);
+        when(internalMethod(SQLServerConnection.class, "getDatabaseCollation").invoke(connection))
+                .thenReturn(collation);
+        when((Boolean) internalMethod(SQLServerConnection.class, "sendStringParametersAsUnicode").invoke(connection))
+                .thenReturn(unicode);
+        try (SQLServerPreparedStatement statement = prepare()) {
+            statement.setObject(1, "{}", microsoft.sql.Types.JSON);
+            assertEquals(unicode ? java.sql.Types.NCHAR : java.sql.Types.CHAR, jdbcType(statement));
+        }
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"", "{}", "{\"v\":\"\u00e9\u4e2d\uD83D\uDE00\"}"})
+    void testJsonRpcUsesUtf8PlpWithoutMaxTypeHeader(String value) throws Exception {
+        assertJsonRpcBytes(value, false);
+        assertJsonRpcBytes(value, true);
+    }
+
+    @Test
+    void testLargeJsonRpcUsesUtf8ByteLength() throws Exception {
+        char[] chars = new char[9000];
+        Arrays.fill(chars, '\u4e2d');
+        assertJsonRpcBytes("{\"v\":\"" + new String(chars) + "\"}", false);
+    }
+
+    private SQLServerPreparedStatement prepare() throws Exception {
+        Constructor<SQLServerPreparedStatement> constructor = SQLServerPreparedStatement.class.getDeclaredConstructor(
+                SQLServerConnection.class, String.class, int.class, int.class,
+                SQLServerStatementColumnEncryptionSetting.class);
+        constructor.setAccessible(true);
+        return constructor.newInstance(connection, "SELECT ?", ResultSet.TYPE_FORWARD_ONLY, ResultSet.CONCUR_READ_ONLY,
+                SQLServerStatementColumnEncryptionSetting.USE_CONNECTION_SETTING);
+    }
+
+    private Object parameter(SQLServerPreparedStatement statement) throws Exception {
+        Field parameters = Class.forName(JDBC_PACKAGE + "SQLServerStatement").getDeclaredField("inOutParam");
+        parameters.setAccessible(true);
+        return ((Object[]) parameters.get(statement))[0];
+    }
+
+    private String typeDefinition(SQLServerPreparedStatement statement) throws Exception {
+        Object parameter = parameter(statement);
+        return (String) internalMethod(parameter.getClass(), "getTypeDefinition", SQLServerConnection.class,
+                Class.forName(JDBC_PACKAGE + "TDSReader")).invoke(parameter, connection, null);
+    }
+
+    private int jdbcType(SQLServerPreparedStatement statement) throws Exception {
+        Object parameter = parameter(statement);
+        Object type = internalMethod(parameter.getClass(), "getJdbcType").invoke(parameter);
+        return (Integer) internalMethod(type.getClass(), "getIntValue").invoke(type);
+    }
+
+    private static Method internalMethod(Class<?> type, String name, Class<?>... arguments) throws Exception {
+        Method method = type.getDeclaredMethod(name, arguments);
+        method.setAccessible(true);
+        return method;
+    }
+
+    private void assertJsonRpcBytes(String value, boolean output) throws Exception {
+        Class<?> writerType = Class.forName(JDBC_PACKAGE + "TDSWriter");
+        Class<?> channelType = Class.forName(JDBC_PACKAGE + "TDSChannel");
+        Constructor<?> constructor = writerType.getDeclaredConstructor(channelType, SQLServerConnection.class);
+        constructor.setAccessible(true);
+        Object writer = constructor.newInstance(mock(channelType), connection);
+        ByteBuffer actual = ByteBuffer.allocate(65536).order(ByteOrder.LITTLE_ENDIAN);
+        Field buffer = writerType.getDeclaredField("stagingBuffer");
+        buffer.setAccessible(true);
+        buffer.set(writer, actual);
+        internalMethod(writerType, "writeRPCJson", String.class, String.class, boolean.class).invoke(writer, null,
+                value, output);
+
+        byte[] utf8 = null == value ? null : value.getBytes(StandardCharsets.UTF_8);
+        ByteBuffer expected = ByteBuffer.allocate(65536).order(ByteOrder.LITTLE_ENDIAN);
+        expected.put((byte) 0).put((byte) (output ? 1 : 0)).put((byte) 0xF4);
+        if (null == utf8) {
+            expected.putLong(-1L);
+        } else {
+            expected.putLong(utf8.length);
+            if (utf8.length > 0) {
+                expected.putInt(utf8.length).put(utf8);
+            }
+            expected.putInt(0);
+        }
+        assertArrayEquals(Arrays.copyOf(expected.array(), expected.position()),
+                Arrays.copyOf(actual.array(), actual.position()));
+    }
+
+}
+
 
 @RunWith(JUnitPlatform.class)
 @DisplayName("Test Json Functions")
@@ -55,9 +212,339 @@ public class JSONFunctionTest extends AbstractTest {
     public static void setupTests() throws Exception {
         setConnection();
     }
-    
+
     private static final String JSON_FILE_PATH = "large_json.json";
     private static String procedureName = RandomUtil.getIdentifier("testJsonProcedure");
+
+    @ParameterizedTest
+    @CsvSource({"prepexec,true,true", "prepexec,false,true", "prepare,true,true", "prepare,false,true",
+            "prepexec,true,false", "prepexec,false,false", "prepare,true,false", "prepare,false,false"})
+    public void testNativeJsonRpcNullAndLargeValues(String prepareMethod, boolean unicode,
+            boolean prepareOnFirstCall) throws Exception {
+        String[] values = nativeJsonRpcValues();
+        SQLServerDataSource source = new SQLServerDataSource();
+        source.setURL(connectionString);
+        source.setSendStringParametersAsUnicode(unicode);
+        try (SQLServerConnection conn = (SQLServerConnection) source.getConnection();
+                Statement setup = conn.createStatement()) {
+            conn.setPrepareMethod(prepareMethod);
+            conn.setEnablePrepareOnFirstPreparedStatementCall(prepareOnFirstCall);
+            setup.execute("CREATE TABLE #JsonRpc (id int PRIMARY KEY, doc json NULL)");
+            try (PreparedStatement insert = conn.prepareStatement("INSERT INTO #JsonRpc VALUES (?, ?)");
+                    PreparedStatement echo = conn.prepareStatement("SELECT ?, ?");
+                    PreparedStatement read = conn.prepareStatement("SELECT doc FROM #JsonRpc WHERE id = ?")) {
+                for (int overload = 0; overload < 5; overload++) {
+                    for (int i = 0; i < values.length; i++) {
+                        String value = values[i];
+                        int id = overload * values.length + i;
+                        insert.setInt(1, id);
+                        setNativeJson(insert, 2, value, overload);
+                        assertEquals(1, insert.executeUpdate());
+
+                        // An insert alone could succeed through NVARCHAR-to-JSON conversion.
+                        setNativeJson(echo, 1, value, overload);
+                        echo.setInt(2, id);
+                        try (ResultSet rs = echo.executeQuery()) {
+                            assertTrue(rs.next());
+                            assertEquals(microsoft.sql.Types.JSON, rs.getMetaData().getColumnType(1));
+                            assertEquals("json", rs.getMetaData().getColumnTypeName(1));
+                            assertJsonRpcValue(rs, value);
+                            assertEquals(id, rs.getInt(2));
+                            assertFalse(rs.next());
+                        }
+                        read.setInt(1, id);
+                        try (ResultSet rs = read.executeQuery()) {
+                            assertTrue(rs.next());
+                            assertJsonRpcValue(rs, value);
+                            assertFalse(rs.next());
+                        }
+                    }
+                }
+                for (int i = 0; i < values.length; i++) {
+                    insert.setInt(1, 5 * values.length + i);
+                    setNativeJson(insert, 2, values[i], i % 2);
+                    insert.addBatch();
+                }
+                int[] counts = new int[values.length];
+                java.util.Arrays.fill(counts, 1);
+                assertArrayEquals(counts, insert.executeBatch());
+                for (int i = 0; i < values.length; i++) {
+                    read.setInt(1, 5 * values.length + i);
+                    try (ResultSet rs = read.executeQuery()) {
+                        assertTrue(rs.next());
+                        assertJsonRpcValue(rs, values[i]);
+                        assertFalse(rs.next());
+                    }
+                }
+            }
+            try (ResultSet rs = setup.executeQuery("SELECT 1")) {
+                assertTrue(rs.next());
+                assertEquals(1, rs.getInt(1));
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true", "false"})
+    public void testNativeJsonRpcOutputNullAndUnicode(boolean unicode) throws Exception {
+        String procedure = AbstractSQLGenerator.escapeIdentifier(RandomUtil.getIdentifier("JsonRpc"));
+        SQLServerDataSource source = new SQLServerDataSource();
+        source.setURL(connectionString);
+        source.setSendStringParametersAsUnicode(unicode);
+        try (SQLServerConnection conn = (SQLServerConnection) source.getConnection();
+                Statement stmt = conn.createStatement()) {
+            stmt.execute("CREATE PROCEDURE " + procedure + " @input json, @output json OUTPUT, @sentinel int AS "
+                    + "BEGIN SET NOCOUNT ON; SET @output = @input; SELECT @input, @sentinel; END");
+            try (CallableStatement call = conn.prepareCall("{call " + procedure + "(?, ?, ?)}")) {
+                call.registerOutParameter(2, microsoft.sql.Types.JSON);
+                for (String value : nativeJsonRpcValues()) {
+                    setNativeJson(call, 1, value, 0);
+                    call.setInt(3, 42);
+                    assertTrue(call.execute());
+                    try (ResultSet rs = call.getResultSet()) {
+                        assertTrue(rs.next());
+                        assertEquals(microsoft.sql.Types.JSON, rs.getMetaData().getColumnType(1));
+                        assertJsonRpcValue(rs, value);
+                        assertEquals(42, rs.getInt(2));
+                        assertFalse(rs.next());
+                    }
+                    assertFalse(call.getMoreResults());
+                    assertEquals(value, call.getString(2));
+                    assertEquals(null == value, call.wasNull());
+                }
+            } finally {
+                TestUtils.dropProcedureIfExists(procedure, stmt);
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true", "false"})
+    public void testJsonExistingTextBindings(boolean unicode) throws Exception {
+        SQLServerDataSource source = new SQLServerDataSource();
+        source.setURL(connectionString);
+        source.setSendStringParametersAsUnicode(unicode);
+        try (Connection conn = source.getConnection(); Statement setup = conn.createStatement()) {
+            setup.execute("CREATE TABLE #JsonTextBindings (doc json NULL, sentinel int)");
+            try (PreparedStatement insert = conn.prepareStatement("INSERT INTO #JsonTextBindings VALUES (?, ?)");
+                    PreparedStatement read = conn.prepareStatement("SELECT doc, sentinel FROM #JsonTextBindings")) {
+                for (int binding = 0; binding < 5; binding++) {
+                    for (String value : nativeJsonRpcValues()) {
+                        // Ordinary non-Unicode text remains subject to the database code page.
+                        String expected = !unicode && null != value ? value.replace("\u00e9", "\\u00e9")
+                                .replace("\u4e2d", "\\u4e2d").replace("\uD83D\uDE00", "\\ud83d\\ude00") : value;
+                        setup.executeUpdate("DELETE FROM #JsonTextBindings");
+                        insert.clearParameters();
+                        try (Reader reader = null == expected ? null : new StringReader(expected)) {
+                            switch (binding) {
+                                case 0:
+                                    insert.setString(1, expected);
+                                    break;
+                                case 1:
+                                    insert.setNString(1, expected);
+                                    break;
+                                case 2:
+                                    insert.setObject(1, expected);
+                                    break;
+                                case 3:
+                                    insert.setCharacterStream(1, reader);
+                                    break;
+                                default:
+                                    insert.setNCharacterStream(1, reader);
+                                    break;
+                            }
+                            insert.setInt(2, binding);
+                            assertEquals(1, insert.executeUpdate());
+                        }
+                        try (ResultSet rs = read.executeQuery()) {
+                            assertTrue(rs.next());
+                            assertJsonRpcValue(rs, expected);
+                            assertEquals(binding, rs.getInt(2));
+                            assertFalse(rs.next());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true", "false"})
+    public void testJsonExplicitReaderBindingCompatibility(boolean unicode) throws Exception {
+        SQLServerDataSource source = new SQLServerDataSource();
+        source.setURL(connectionString);
+        source.setSendStringParametersAsUnicode(unicode);
+        try (Connection conn = source.getConnection(); Statement setup = conn.createStatement()) {
+            setup.execute("CREATE TABLE #JsonReaderBinding (doc json NULL)");
+            try (PreparedStatement insert = conn.prepareStatement("INSERT INTO #JsonReaderBinding VALUES (?)")) {
+                for (String value : nativeJsonRpcValues()) {
+                    if (null == value) {
+                        continue;
+                    }
+                    String expected = unicode ? value : value.replace("\u00e9", "\\u00e9").replace("\u4e2d", "\\u4e2d")
+                            .replace("\uD83D\uDE00", "\\ud83d\\ude00");
+                    setup.executeUpdate("DELETE FROM #JsonReaderBinding");
+                    try (Reader reader = new StringReader(expected)) {
+                        // This overload previously accepted Reader by inferring an ordinary text parameter.
+                        insert.setObject(1, reader, microsoft.sql.Types.JSON);
+                        assertEquals(1, insert.executeUpdate());
+                    }
+                    try (ResultSet rs = setup.executeQuery("SELECT doc FROM #JsonReaderBinding")) {
+                        assertTrue(rs.next());
+                        assertJsonRpcValue(rs, expected);
+                        assertFalse(rs.next());
+                    }
+                }
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true,true", "true,false", "false,true", "false,false"})
+    public void testNativeJsonRpcInputOutput(boolean unicode, boolean registerFirst) throws Exception {
+        String procedure = AbstractSQLGenerator.escapeIdentifier(RandomUtil.getIdentifier("JsonInputOutput"));
+        SQLServerDataSource source = new SQLServerDataSource();
+        source.setURL(connectionString);
+        source.setSendStringParametersAsUnicode(unicode);
+        try (Connection conn = source.getConnection(); Statement stmt = conn.createStatement()) {
+            stmt.execute("CREATE PROCEDURE " + procedure + " @doc json OUTPUT, @sentinel int OUTPUT AS "
+                    + "BEGIN SET NOCOUNT ON; SET @sentinel = @sentinel + 1; END");
+            try (CallableStatement call = conn.prepareCall("{call " + procedure + "(?, ?)}")) {
+                for (String value : nativeJsonRpcValues()) {
+                    call.clearParameters();
+                    if (registerFirst) {
+                        call.registerOutParameter(1, microsoft.sql.Types.JSON);
+                        call.registerOutParameter(2, java.sql.Types.INTEGER);
+                    }
+                    setNativeJson(call, 1, value, 0);
+                    call.setInt(2, 41);
+                    if (!registerFirst) {
+                        call.registerOutParameter(1, microsoft.sql.Types.JSON);
+                        call.registerOutParameter(2, java.sql.Types.INTEGER);
+                    }
+                    assertFalse(call.execute());
+                    assertEquals(value, call.getString(1));
+                    assertEquals(null == value, call.wasNull());
+                    assertEquals(42, call.getInt(2));
+                    assertFalse(call.wasNull());
+                }
+            } finally {
+                TestUtils.dropProcedureIfExists(procedure, stmt);
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"adaptive", "full"})
+    public void testNativeJsonReceiveGetters(String buffering) throws Exception {
+        SQLServerDataSource source = new SQLServerDataSource();
+        source.setURL(connectionString);
+        source.setResponseBuffering(buffering);
+        try (Connection conn = source.getConnection(); Statement setup = conn.createStatement()) {
+            setup.execute("CREATE TABLE #JsonGetters (doc json NULL)");
+            try (PreparedStatement insert = conn.prepareStatement("INSERT INTO #JsonGetters VALUES (?)")) {
+                for (String value : nativeJsonRpcValues()) {
+                    setup.executeUpdate("DELETE FROM #JsonGetters");
+                    setNativeJson(insert, 1, value, 0);
+                    assertEquals(1, insert.executeUpdate());
+                    for (int getter = 0; getter < 4; getter++) {
+                        try (ResultSet rs = setup.executeQuery("SELECT doc, 42 FROM #JsonGetters")) {
+                            assertTrue(rs.next());
+                            assertEquals(microsoft.sql.Types.JSON, rs.getMetaData().getColumnType(1));
+                            if (getter == 0) {
+                                assertEquals(value, rs.getObject(1, String.class));
+                            } else if (getter == 1) {
+                                assertEquals(value, rs.getNString(1));
+                            } else if (getter == 2) {
+                                assertArrayEquals(null == value ? null : value.getBytes(StandardCharsets.UTF_8),
+                                        rs.getBytes(1));
+                            } else {
+                                try (Reader reader = rs.getCharacterStream(1)) {
+                                    if (null == value) {
+                                        assertNull(reader);
+                                    } else {
+                                        for (int i = 0; i < value.length(); i++) {
+                                            assertEquals(value.charAt(i), reader.read());
+                                        }
+                                        assertEquals(-1, reader.read());
+                                    }
+                                }
+                            }
+                            assertEquals(null == value, rs.wasNull());
+                            assertEquals(42, rs.getInt(2));
+                            assertFalse(rs.next());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    public void testNativeJsonInvalidDocumentDoesNotCloseConnection() throws Exception {
+        try (Connection conn = getConnection(); Statement setup = conn.createStatement()) {
+            setup.execute("CREATE TABLE #JsonInvalid (doc json NULL)");
+            try (PreparedStatement insert = conn.prepareStatement("INSERT INTO #JsonInvalid VALUES (?)")) {
+                for (String invalid : new String[] {"", "{\"broken\":"}) {
+                    insert.setObject(1, invalid, microsoft.sql.Types.JSON);
+                    assertThrows(SQLException.class, insert::executeUpdate);
+                    assertFalse(conn.isClosed());
+                    insert.clearParameters();
+                    insert.setObject(1, "{}", microsoft.sql.Types.JSON);
+                    assertEquals(1, insert.executeUpdate());
+                }
+            }
+            try (ResultSet rs = setup.executeQuery("SELECT COUNT(*) FROM #JsonInvalid")) {
+                assertTrue(rs.next());
+                assertEquals(2, rs.getInt(1));
+            }
+        }
+    }
+
+    private static void setNativeJson(PreparedStatement statement, int index, String value,
+            int overload) throws SQLException {
+        if (overload == 4 && null == value) {
+            statement.setNull(index, microsoft.sql.Types.JSON);
+        } else if (overload == 0 || overload == 4) {
+            statement.setObject(index, value, microsoft.sql.Types.JSON);
+        } else if (overload == 1) {
+            statement.setObject(index, value, microsoft.sql.Types.JSON, 0);
+        } else if (overload == 2) {
+            ((SQLServerPreparedStatement) statement).setObject(index, value, microsoft.sql.Types.JSON, null, 0);
+        } else {
+            ((SQLServerPreparedStatement) statement).setObject(index, value, microsoft.sql.Types.JSON, null, 0, false);
+        }
+    }
+
+    private static String[] nativeJsonRpcValues() {
+        String[] values = {null, "{}", "{\"v\":\"\u00e9\u4e2d\uD83D\uDE00\"}", "", "", "", "", "", "{}", null};
+        int[] lengths = {3999, 4000, 4001, 4511, 9011};
+        for (int i = 0; i < lengths.length; i++) {
+            char[] chars = new char[lengths[i] - 8];
+            java.util.Arrays.fill(chars, i == lengths.length - 1 ? '\u4e2d' : 'x');
+            values[i + 3] = "{\"v\":\"" + new String(chars) + "\"}";
+        }
+        return values;
+    }
+
+    private static void assertJsonRpcValue(ResultSet rs, String expected) throws SQLException, IOException {
+        assertEquals(expected, rs.getString(1));
+        assertEquals(null == expected, rs.wasNull());
+        assertEquals(expected, rs.getObject(1));
+        try (Reader reader = rs.getCharacterStream(1)) {
+            if (null == expected) {
+                assertNull(reader);
+            } else {
+                StringBuilder actual = new StringBuilder();
+                char[] buffer = new char[1024];
+                int read;
+                while ((read = reader.read(buffer)) != -1) {
+                    actual.append(buffer, 0, read);
+                }
+                assertEquals(expected, actual.toString());
+            }
+        }
+    }
 
     /**
      * Test ISJSON function with JSON.
