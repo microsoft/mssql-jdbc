@@ -791,6 +791,81 @@ class UserEndpointTelemetryTest {
         }
     }
 
+    @Test
+    void levelOneMasksSqlOnlyForFailedStatementRoots() throws Exception {
+        try (Collector collector = new Collector()) {
+            PerformanceLogCallback callback = provider().create(collector.options(1));
+            Object owner = field(callback, "owner");
+            CountDownLatch entered = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(1);
+            blockWorker(owner, entered, release);
+            List<String> rootMasks = new ArrayList<>();
+            try {
+                assertTrue(entered.await(5, TimeUnit.SECONDS));
+                for (long id = 1; id <= 2; id++) {
+                    boolean failed = id == 2;
+                    publishSql(callback, ConnectionEventFixture.userEvent(PerformanceLogEvent.Type.START, id, 0, id,
+                            PerformanceActivity.STATEMENT_INVOCATION, true, 0, null), "SELECT 1");
+                    publishSql(callback,
+                            ConnectionEventFixture.userEvent(PerformanceLogEvent.Type.END, id, 0, id,
+                                    PerformanceActivity.STATEMENT_INVOCATION, true, 100,
+                                    failed ? new SQLException("x") : null),
+                            "SELECT 'SECRET', 7");
+                }
+                for (Object queued : (java.util.Queue<?>) field(owner, "queue")) {
+                    if (queued.getClass().getSimpleName().equals("Ingest")) {
+                        PerformanceLogEvent event = (PerformanceLogEvent) field(queued, "event");
+                        if (event.getType() == PerformanceLogEvent.Type.END) {
+                            rootMasks.add((String) field(queued, "maskedSql"));
+                        }
+                    }
+                }
+            } finally {
+                release.countDown();
+            }
+            assertEquals(java.util.Arrays.asList(null, "SELECT ?, ?"), rootMasks);
+            flush();
+            List<Wire> spans = collector.spans();
+            assertEquals(1, spans.size());
+            assertEquals("SELECT ?, ?", spans.get(0).attribute("db.query.text"));
+            assertFalse(collector.body("/v1/traces").contains("SECRET"));
+            assertEquals(2, collector.counter("db.client.operation.count", "statement.execute"));
+        }
+    }
+
+    @Test
+    void duplicateEndsAndChildrenOfEndedScopesDropTheWholeTree() throws Exception {
+        try (Collector collector = new Collector()) {
+            PerformanceLogCallback callback = provider().create(collector.options(2));
+            for (int variant = 0; variant < 3; variant++) {
+                long root = 100L * (variant + 1);
+                callback.publish(ConnectionEventFixture.userEvent(PerformanceLogEvent.Type.START, root, 0, root,
+                        PerformanceActivity.CONNECTION, false, 0, null));
+                callback.publish(ConnectionEventFixture.userEvent(PerformanceLogEvent.Type.START, root + 1, root, root,
+                        PerformanceActivity.DNS, false, 0, null));
+                callback.publish(ConnectionEventFixture.userEvent(PerformanceLogEvent.Type.END, root + 1, root, root,
+                        PerformanceActivity.DNS, false, 100, null));
+                if (variant == 0) { // Duplicate END of an already-closed scope.
+                    callback.publish(ConnectionEventFixture.userEvent(PerformanceLogEvent.Type.END, root + 1, root,
+                            root, PerformanceActivity.DNS, false, 100, null));
+                } else if (variant == 1) { // START under an ended parent.
+                    callback.publish(ConnectionEventFixture.userEvent(PerformanceLogEvent.Type.START, root + 2,
+                            root + 1, root, PerformanceActivity.DNS, false, 0, null));
+                } else { // Restarting an ended scope id.
+                    callback.publish(ConnectionEventFixture.userEvent(PerformanceLogEvent.Type.START, root + 1, root,
+                            root, PerformanceActivity.DNS, false, 0, null));
+                }
+                callback.publish(ConnectionEventFixture.userEvent(PerformanceLogEvent.Type.END, root, 0, root,
+                        PerformanceActivity.CONNECTION, false, 100, null));
+            }
+            tree(callback, 1000, false, false, 100); // A well-formed tree is still exported.
+            flush();
+            List<Wire> spans = collector.spans();
+            assertEquals(2, spans.size(), "Only the well-formed tree's root and child are exported");
+            assertEquals(4, collector.counter("db.client.operation.count", "connection.open"));
+        }
+    }
+
     @SuppressWarnings("unchecked")
     private static void publishSql(PerformanceLogCallback callback, PerformanceLogEvent event,
             String sql) throws Exception {

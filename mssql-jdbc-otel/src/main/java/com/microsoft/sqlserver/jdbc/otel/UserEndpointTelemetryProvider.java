@@ -8,6 +8,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -282,9 +283,12 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
                     // the placeholder is always removed before span policy and never represents captured SQL.
                     projected = projected.withMaskedQueryText("?");
                 }
+                // Level 1 exports only failed roots (Options.traces), so a successful root's text is never used:
+                // skip masking it. Raw SQL is never queued either way.
                 String maskedSql = event.getType() == PerformanceLogEvent.Type.END && event.getParentScopeId() == 0
                         && event.getScopeId() == event.getRootScopeId()
-                        && event.getActivity() == PerformanceActivity.STATEMENT_INVOCATION ? SqlStatementSanitizer
+                        && event.getActivity() == PerformanceActivity.STATEMENT_INVOCATION
+                        && (options.level == 2 || event.hasException()) ? SqlStatementSanitizer
                                 .mask(getCurrentUserSql()) : null;
                 boolean rootStart = event.getParentScopeId() == 0 && event.getType() == PerformanceLogEvent.Type.START;
                 SpanContext parent = rootStart ? Span.current().getSpanContext() : SpanContext.getInvalid();
@@ -336,7 +340,7 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
         final AtomicLong lossEpoch = new AtomicLong();
         // Only the ingestion worker reads/writes the registry, SDK references and buffered trees.
         final Map<Key, Pipeline> endpoints = new LinkedHashMap<>();
-        final Map<String, Tree> trees = new LinkedHashMap<>();
+        final Map<TreeKey, Tree> trees = new LinkedHashMap<>();
         final Thread worker;
         volatile boolean closed;
         long observedEpoch;
@@ -483,8 +487,12 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
                 return; // Metrics above are independent of span admission/tree completeness.
             }
             // Connection and statement scope allocators are separate; neither IDs nor callbacks are global tree keys.
-            String key = options.id + ":" + (event.getStatementId() == 0 ? "c:" : "s:") + event.getRootScopeId();
-            if (event.getType() == PerformanceLogEvent.Type.START && event.getParentScopeId() == 0) {
+            boolean rootStart = event.getType() == PerformanceLogEvent.Type.START && event.getParentScopeId() == 0;
+            if (!rootStart && trees.isEmpty()) {
+                return;
+            }
+            TreeKey key = new TreeKey(options.id, event.getStatementId() != 0, event.getRootScopeId());
+            if (rootStart) {
                 if (trees.size() < MAX_TREES) {
                     trees.put(key, new Tree(parent));
                 }
@@ -494,20 +502,27 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
                 return;
             }
             if (event.getType() == PerformanceLogEvent.Type.START) {
+                Object parentEntry = event.getParentScopeId() == 0 ? null : tree.starts.get(event.getParentScopeId());
                 if (tree.starts.size() >= MAX_TREE_EVENTS || tree.starts.containsKey(event.getScopeId())
-                        || (event.getParentScopeId() != 0 && (!tree.starts.containsKey(event.getParentScopeId())
-                                || tree.ended.contains(event.getParentScopeId())))) {
+                        || (event.getParentScopeId() != 0 && !(parentEntry instanceof PerformanceLogEvent))) {
                     tree.overflow = true;
                 } else {
                     tree.starts.put(event.getScopeId(), event);
                 }
             }
             if (event.getType() == PerformanceLogEvent.Type.END) {
-                PerformanceLogEvent start = tree.starts.get(event.getScopeId());
-                if (start == null || start.getParentScopeId() != event.getParentScopeId()
-                        || start.getStartEpochNanos() != event.getStartEpochNanos()
-                        || start.getActivity() != event.getActivity() || !tree.ended.add(event.getScopeId())) {
-                    tree.overflow = true;
+                Object entry = tree.starts.get(event.getScopeId());
+                if (entry instanceof PerformanceLogEvent) {
+                    PerformanceLogEvent start = (PerformanceLogEvent) entry;
+                    // Replacing the START with the marker keeps starts.size() and records the scope as ended.
+                    tree.starts.put(event.getScopeId(), Tree.ENDED);
+                    if (start.getParentScopeId() != event.getParentScopeId()
+                            || start.getStartEpochNanos() != event.getStartEpochNanos()
+                            || start.getActivity() != event.getActivity()) {
+                        tree.overflow = true;
+                    }
+                } else {
+                    tree.overflow = true; // Unknown scope or duplicate END.
                 }
                 if (tree.events.size() < MAX_TREE_EVENTS) {
                     tree.events.add(event);
@@ -540,12 +555,41 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
         }
     }
 
+    // Unique per route, connection/statement scope allocator and root scope id.
+    private static final class TreeKey {
+        final long route;
+        final boolean statement;
+        final long root;
+
+        TreeKey(long route, boolean statement, long root) {
+            this.route = route;
+            this.statement = statement;
+            this.root = root;
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            if (!(other instanceof TreeKey)) {
+                return false;
+            }
+            TreeKey key = (TreeKey) other;
+            return route == key.route && statement == key.statement && root == key.root;
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = Long.hashCode(route) * 31 + Long.hashCode(root);
+            return statement ? hash * 31 + 1 : hash * 31;
+        }
+    }
+
     private static final class Tree {
+        static final Object ENDED = new Object();
         final SpanContext parent;
         final long created = System.nanoTime();
-        final List<PerformanceLogEvent> events = new ArrayList<>();
-        final Map<Long, PerformanceLogEvent> starts = new LinkedHashMap<>();
-        final Set<Long> ended = new HashSet<>();
+        final List<PerformanceLogEvent> events = new ArrayList<>(8);
+        // Scope id -> START event while open, ENDED marker once closed. Never iterated.
+        final Map<Long, Object> starts = new HashMap<>(16);
         boolean overflow;
 
         Tree(SpanContext parent) {
@@ -676,13 +720,13 @@ public final class UserEndpointTelemetryProvider implements UserOtelTelemetryPro
                 String spanName = UserOtelSpanAttributeFilters.spanName(event);
                 String phase = spanName.substring(spanName.lastIndexOf('.') + 1);
                 Map<String, Object> metadata = event.getAttributes();
-                if (metadata.containsKey("db.query.text")) {
+                boolean addSql = statement && isRoot && maskedSql != null;
+                if (addSql || metadata.containsKey("db.query.text")) {
                     metadata = new LinkedHashMap<>(metadata);
                     metadata.remove("db.query.text");
-                }
-                if (statement && isRoot && maskedSql != null) {
-                    metadata = new LinkedHashMap<>(metadata);
-                    metadata.put("db.query.text", maskedSql);
+                    if (addSql) {
+                        metadata.put("db.query.text", maskedSql);
+                    }
                 }
                 Attributes attributes;
                 if (statement) {
