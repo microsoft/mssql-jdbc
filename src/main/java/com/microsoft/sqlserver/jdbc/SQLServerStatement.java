@@ -63,6 +63,7 @@ public class SQLServerStatement implements ISQLServerStatement {
     final static char RIGHT_CURLY_BRACKET = 125;
 
     private static final String ACTIVITY_ID = " ActivityId: ";
+    private static final int MAX_IDENTIFIER_LENGTH = 128;
 
     /** response buffer adaptive flag */
     private boolean isResponseBufferingAdaptive = false;
@@ -2846,6 +2847,32 @@ public class SQLServerStatement implements ISQLServerStatement {
         if (loggerExternal.isLoggable(Level.FINER)) {
             loggerExternal.exiting(getClassNameLogging(), "setPoolable");
         }
+    }
+
+    /**
+     * Preserves a single identifier already delimited by SQL Server brackets, including any escaped closing brackets.
+     * The input limit of 128 characters includes the delimiters. All other inputs follow the quoting rules of
+     * {@link Statement#enquoteIdentifier(String, boolean)}.
+     *
+     * @param identifier
+     *        the identifier to quote
+     * @param alwaysQuote
+     *        whether to quote simple identifiers
+     * @return the quoted identifier, or the original simple identifier if quoting is optional
+     * @throws SQLException
+     *         if the identifier is invalid or JDBC 4.3 is unavailable on the running JVM
+     */
+    @Override
+    public String enquoteIdentifier(String identifier, boolean alwaysQuote) throws SQLException {
+        // The Java 8 JAR can also run on newer JVMs where the JDBC default method is available.
+        if ("1.8".equals(Util.SYSTEM_SPEC_VERSION)) {
+            SQLServerException.throwFeatureNotSupportedException();
+        }
+        if (identifier.length() > 2 && identifier.length() <= MAX_IDENTIFIER_LENGTH
+                && Util.isValidBracketedIdentifier(identifier) && identifier.indexOf('\0') == -1) {
+            return identifier;
+        }
+        return ISQLServerStatement.super.enquoteIdentifier(identifier, alwaysQuote);
     }
 
     @Override

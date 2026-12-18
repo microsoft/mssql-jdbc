@@ -3,6 +3,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](http://keepachangelog.com/)
 
+## [Unreleased]
+
+### Fixed
+
+- Preserve bracketed SQL Server identifiers in `Statement.enquoteIdentifier` instead of adding double quotes. [#2450](https://github.com/microsoft/mssql-jdbc/issues/2450)
+
 ## [14.1.1] Preview Release
 
 ### Added

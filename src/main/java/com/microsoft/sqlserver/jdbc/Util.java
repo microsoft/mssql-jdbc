@@ -719,11 +719,8 @@ final class Util {
     }
 
     private static String escapeIdentifierPart(String part) {
-        if (part.length() >= 2 && part.charAt(0) == '[' && part.charAt(part.length() - 1) == ']') {
-            if (isValidBracketedIdentifier(part)) {
-                return part;
-            }
-            return escapeSQLId(part);
+        if (isValidBracketedIdentifier(part)) {
+            return part;
         }
         if (part.length() >= 2 && part.charAt(0) == '"' && part.charAt(part.length() - 1) == '"') {
             if (isValidDoubleQuotedIdentifier(part)) {
@@ -734,8 +731,11 @@ final class Util {
         return escapeSQLId(part);
     }
 
-    /** A valid bracketed identifier has every internal ] escaped as ]]. */
-    private static boolean isValidBracketedIdentifier(String part) {
+    /** A bracketed identifier must have a matching pair of brackets and double every internal closing bracket. */
+    static boolean isValidBracketedIdentifier(String part) {
+        if (part.length() < 2 || part.charAt(0) != '[' || part.charAt(part.length() - 1) != ']') {
+            return false;
+        }
         for (int i = 1; i < part.length() - 1; i++) {
             if (part.charAt(i) == ']') {
                 if (i + 1 < part.length() - 1 && part.charAt(i + 1) == ']') {
