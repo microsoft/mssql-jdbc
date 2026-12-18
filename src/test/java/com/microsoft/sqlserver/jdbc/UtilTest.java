@@ -41,6 +41,21 @@ import com.microsoft.sqlserver.testframework.Constants;
 @RunWith(JUnitPlatform.class)
 public class UtilTest {
 
+    // Markers at every comment depth are ignored; scanning resumes at the first marker in SQL text.
+    @ParameterizedTest
+    @ValueSource(strings = {"SELECT /* outer /* inner ? */ still outer ? */ ?",
+            "SELECT /* outer /* middle /* inner ? */ ? */ ? */ ?"})
+    public void testParameterMarkerAfterNestedBlockComment(String sql) {
+        assertEquals(sql.lastIndexOf('?'), ParameterUtils.scanSQLForChar('?', sql, 0));
+    }
+
+    // Closing the inner comment alone does not expose a marker in the unterminated outer comment.
+    @Test
+    public void testParameterMarkerInUnterminatedNestedBlockComment() {
+        String sql = "SELECT 1 /* outer /* inner */ still outer ?";
+        assertEquals(sql.length(), ParameterUtils.scanSQLForChar('?', sql, 0));
+    }
+
     public static final class TestRunnable implements Runnable {
         @Override
         public void run() {
