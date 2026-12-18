@@ -2395,6 +2395,26 @@ public class PrepareMethodNoneProcedureRpcTest extends AbstractTest {
         assertValueMatchesTypedBinding(run, "a|b|c");
     }
 
+    // SELECT INTO a local temp table takes the direct path in both modes. Only the marker outside the comment
+    // should need binding, and the bound value should be visible in the table after the statement closes.
+    @ParameterizedTest
+    @ValueSource(strings = {"none", "scopeTempTablesToConnection"})
+    public void testNestedBlockCommentDoesNotConsumeParameter(String mode) throws SQLException {
+        try (Connection conn = openConnection(mode)) {
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT /* outer /* inner ? */ still outer ? */ CAST(? AS int) AS v INTO #nested_comment_markers")) {
+                ps.setInt(1, 42);
+                ps.executeUpdate();
+            }
+            try (Statement stmt = conn.createStatement();
+                    ResultSet rs = stmt.executeQuery("SELECT v FROM #nested_comment_markers")) {
+                assertTrue(rs.next());
+                assertEquals(42, rs.getInt(1));
+                assertFalse(rs.next());
+            }
+        }
+    }
+
     // Statement reuse and metadata parity across direct and RPC execution.
 
     private static SQLServerConnection openMetadataConnection(String mode) throws SQLException {
