@@ -2334,7 +2334,7 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
             scale = (int) VectorUtils.getScaleByte(vector.getVectorDimensionType());
         }
         
-        if (microsoft.sql.Types.JSON == jdbcType && !connection.getServerSupportsJSON()) {
+        if (microsoft.sql.Types.JSON == jdbcType) {
             setObjectNoType(n, obj, false);
         } else {
             setObject(setterGetParam(n), obj, JavaType.of(obj), JDBCType.of(jdbcType), scale, precision, false, n, tvpName);

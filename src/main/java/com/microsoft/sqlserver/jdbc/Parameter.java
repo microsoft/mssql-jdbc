@@ -1430,7 +1430,7 @@ final class Parameter {
         }
 
         void execute(DTV dtv, String strValue) throws SQLServerException {
-            if (JDBCType.JSON != dtv.getJdbcType() && null != strValue && strValue.length() > DataTypes.SHORT_VARTYPE_MAX_CHARS)
+            if (null != strValue && strValue.length() > DataTypes.SHORT_VARTYPE_MAX_CHARS)
                 dtv.setJdbcType(JDBCType.LONGNVARCHAR);
 
             setTypeDefinition(dtv);

@@ -5005,18 +5005,25 @@ final class TDSWriter {
     }
 
     void writeRPCJson(String sName, String sValue, boolean bOut) throws SQLServerException {
+        boolean bValueNull = (sValue == null);
+        int nValueLen = bValueNull ? 0 : (2 * sValue.length());
+
         writeRPCNameValType(sName, bOut, TDSType.JSON);
 
-        // JSON TYPE_INFO has no max-length or collation fields; the UTF-8 PLP value follows the type token.
-        if (null == sValue) {
+        // JSON NULL has no max-length metadata; PLP_NULL must immediately follow the type token.
+        if (bValueNull) {
             writeLong(PLPInputStream.PLP_NULL);
         } else {
-            byte[] value = sValue.getBytes(Encoding.UTF8.charset());
-            writeLong(value.length);
-            if (value.length > 0) {
-                writeInt(value.length);
-                writeBytes(value);
+            writeVMaxHeader(nValueLen, false, /* collation = */ null);
+        }
+
+        if (!bValueNull) {
+            if (nValueLen > 0) {
+                writeInt(nValueLen);
+                writeString(sValue);
             }
+
+            // PLP terminator
             writeInt(0);
         }
     }
