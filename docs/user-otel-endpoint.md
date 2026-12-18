@@ -178,7 +178,7 @@ Coverage follows those existing scopes, not every public JDBC method: this is no
 
 Failed spans receive `ERROR` status and allowlisted error category/type. Detailed `mssql.driver.error` events are attached only where origin error evidence exists, not repeated on every failed ancestor. Root lifecycle diagnostics are replayed through the connection/statement name and value allowlists, using only valid timestamps within the root and at most the last 128 entries. Approved authentication, retry/retry-decision, redirect, and timeout events appear only when captured by the corresponding instrumented path; unknown events/values are not passed through.
 
-Only the statement invocation root may carry `db.query.text`. At root END (when level is nonzero), the callback synchronously masks `getCurrentUserSql()` with the bounded fail-closed lexical sanitizer: remove comments, replace string/Unicode-string/numeric/exponent/hexadecimal literals with `?`, normalize whitespace, preserve parameter markers, and omit malformed or uncertain input. Input over 16,384 characters is rejected; output is bounded at 4,096. Only masked output is queued, never raw SQL. Externally supplied query enrichment is discarded rather than trusted; children, events, and metrics never receive SQL. Identifiers/query shape may remain in approved masked text, so masking is not anonymization of schema names.
+Only the statement invocation root may carry `db.query.text`. At root END, when the root can be exported (level 2, or level 1 with a captured failure), the callback synchronously masks `getCurrentUserSql()` with the bounded fail-closed lexical sanitizer: remove comments, replace string/Unicode-string/numeric/exponent/hexadecimal literals with `?`, normalize whitespace, preserve parameter markers, and omit malformed or uncertain input. Input over 16,384 characters is rejected; output is bounded at 4,096. Only masked output is queued, never raw SQL. Externally supplied query enrichment is discarded rather than trusted; children, events, and metrics never receive SQL. Identifiers/query shape may remain in approved masked text, so masking is not anonymization of schema names.
 
 Raw SQL, parameter values, server addresses, tokens, options, raw exceptions, exception messages, and stack traces are not exported by this route. Allowlisted connection GUIDs and safe configuration/statement metadata can appear on **spans**; this is not a claim that spans contain no identifiers. The live dashboard displays masked text only from the emitted statement root after its own fail-closed lexical display check; missing/rejected text stays unavailable.
 
@@ -267,13 +267,13 @@ public final class TelemetryTokenCallback implements SQLServerAccessTokenCallbac
 
 ## Asynchronous delivery, bounds, and ownership
 
-The connection route is installed before the physical-open scope begins. JDBC callbacks snapshot immutable lifecycle events without retaining exception objects, capture only root parent span identity, synchronously mask statement SQL at root END when enabled, and make nonblocking offers. SDK creation, aggregation, tree filtering/replay, credential construction, and network export happen asynchronously. This is **best-effort fire-and-forget telemetry**, not an audit or durable delivery channel; it still has snapshot/masking/queue overhead on the producer thread.
+The connection route is installed before the physical-open scope begins. JDBC callbacks snapshot immutable lifecycle events without retaining exception objects, capture only root parent span identity, synchronously mask statement SQL at root END when that root can be exported, and make nonblocking offers. SDK creation, aggregation, tree filtering/replay, credential construction, and network export happen asynchronously. This is **best-effort fire-and-forget telemetry**, not an audit or durable delivery channel; it still has snapshot/masking/queue overhead on the producer thread.
 
 Current implementation bounds are fixed, not connection options:
 
 | Resource | Bound/behavior |
 | --- | --- |
-| Shared ingestion queue | `otelQueueCapacity` queued tasks (`8192` by default); admission also drops immediately on lock contention. |
+| Shared ingestion queue | `otelQueueCapacity` queued tasks (`8192` by default); admission reserves capacity with a lock-free compare-and-set, so producers never block and drop only when the queue is full or closed. |
 | Shared transport registry | `32` endpoint/callback/class-loader/metric-interval keys; a new key is declined at capacity without evicting an active transport. |
 | Pending span trees | `256` across the registry. |
 | One pending tree | Up to `512` START entries and `512` END entries (at most `512` spans); malformed/incomplete/oversized trees are dropped whole. |
