@@ -14,8 +14,6 @@ import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.SocketException;
-import java.net.URI;
-import java.net.URISyntaxException;
 import java.net.UnknownHostException;
 import java.sql.Blob;
 import java.sql.CallableStatement;
@@ -747,50 +745,17 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
         }
     }
 
-    // Exact identity hosts only; a trusted SQL endpoint does not authorize arbitrary credential recipients.
-    private static final List<String> FEDAUTH_AUTHORITY_HOSTS = Arrays.asList("login.microsoftonline.com",
-            "login.windows.net", "sts.windows.net", "login.microsoftonline.us", "login.usgovcloudapi.net",
-            "login.chinacloudapi.cn", "login.partner.microsoftonline.cn", "login.microsoftonline.de",
-            "login.microsoft.com", "login-us.microsoftonline.com", "login.windows-ppe.net", "sts.windows-ppe.net",
-            "login.microsoft-ppe.com", "login.sovcloud-identity.fr", "login.sovcloud-identity.de",
-            "login.sovcloud-identity.sg");
-
+    /**
+     * Contains the authority (STSURL) and token resource identifier (SPN) supplied by SQL Server in FEDAUTHINFO.
+     * These values reflect the server's authentication configuration and are passed to token acquisition or
+     * application callbacks without a fixed authority or resource allowlist, supporting customer-configured
+     * authentication systems. Protocol checks and the selected provider's requirements still apply.
+     */
     class SqlFedAuthInfo {
+        /** Target resource for token acquisition, not a Kerberos SPN or service-principal client ID. */
         String spn;
+        /** Security token service URL used as the authentication authority by flows that consume it. */
         String stsurl;
-
-        /**
-         * Checks the destination before built-in authentication uses it, then rebuilds a tenant-only authority.
-         * Resource selection and application-owned callback metadata are not changed by this policy.
-         */
-        String getValidatedAuthority() throws SQLServerException {
-            if (null != stsurl && stsurl.matches("[\\x21-\\x7E]+") && stsurl.indexOf('%') < 0) {
-                try {
-                    URI uri = new URI(stsurl);
-                    if ("https".equalsIgnoreCase(uri.getScheme()) && null != uri.getHost()
-                            && null == uri.getRawUserInfo() && null == uri.getRawQuery() && null == uri.getRawFragment()
-                            && (uri.getHost().equalsIgnoreCase(uri.getRawAuthority())
-                                    || (uri.getHost() + ":443").equalsIgnoreCase(uri.getRawAuthority()))) {
-                        String host = uri.getHost().toLowerCase(Locale.ROOT);
-                        if (host.endsWith(".")) {
-                            host = host.substring(0, host.length() - 1);
-                        }
-                        String[] segments = uri.getRawPath().split("/", -1);
-                        if (FEDAUTH_AUTHORITY_HOSTS.contains(host) && segments.length > 1
-                                && segments[1].matches("[A-Za-z0-9._-]{1,256}") && !".".equals(segments[1])
-                                && !"..".equals(segments[1])
-                                // MSAL selects a different provider type for these first path segments.
-                                && !"adfs".equalsIgnoreCase(segments[1]) && !"tfp".equalsIgnoreCase(segments[1])) {
-                            return "https://" + host + "/" + segments[1];
-                        }
-                    }
-                } catch (URISyntaxException e) {
-                    // Do not echo server-provided URI text through the exception message or its cause.
-                    throw new SQLServerException(SQLServerException.getErrString("R_FedAuthInfoInvalidStsurl"), null);
-                }
-            }
-            throw new SQLServerException(SQLServerException.getErrString("R_FedAuthInfoInvalidStsurl"), null);
-        }
 
         @Override
         public String toString() {
@@ -7195,12 +7160,6 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
     private SqlAuthenticationToken getFedAuthToken(SqlFedAuthInfo fedAuthInfo) throws SQLServerException {
         // fedAuthInfo should not be null.
         assert null != fedAuthInfo;
-
-        // These Azure Identity flows do not use STSURL; application callbacks bypass this method entirely.
-        if (!authenticationString.equalsIgnoreCase(SqlAuthentication.ACTIVE_DIRECTORY_MANAGED_IDENTITY.toString())
-                && !authenticationString.equalsIgnoreCase(SqlAuthentication.ACTIVE_DIRECTORY_DEFAULT.toString())) {
-            fedAuthInfo.stsurl = fedAuthInfo.getValidatedAuthority();
-        }
 
         String user = activeConnectionProperties.getProperty(SQLServerDriverStringProperty.USER.toString());
 

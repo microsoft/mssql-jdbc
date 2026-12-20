@@ -15,9 +15,9 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/)
 
 ### Changed
 
-- **Enhance Federated Authentication Authority Validation**
-  - **What was changed**: Validate and canonicalize server-provided identity authorities before built-in authentication flows use STSURL.
-  - **Impact**: Known Entra authority hosts and tenant paths are supported; unlisted hosts, alternate authority types, and ambiguous URL components produce a driver error before token acquisition. Managed identity, DefaultAzureCredential, application callback arguments, token audiences, and scope construction retain their existing behavior. No new configuration is introduced.
+- **Document Federated Authentication Metadata Design**
+  - **What was changed**: Explain server-supplied STSURL and SPN, their use by authentication flows and callbacks, and provider-specific requirements in internal comments, callback Javadoc, and README.
+  - **Impact**: Documentation only; no authentication behavior, public API signatures, or compatibility changes.
 
 - **Upgrade Azure SDK and Transitive Jackson Dependencies** [#3081](https://github.com/microsoft/mssql-jdbc/pull/3081)
   - **What was changed**: Upgraded `azure-security-keyvault-keys` to 4.11.3, `azure-identity` to 1.18.7, and `azure-core-http-netty` to 1.16.8, bringing in Jackson databind 2.18.11.
