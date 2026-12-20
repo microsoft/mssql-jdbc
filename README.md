@@ -125,16 +125,20 @@ mvn dependency:tree
 ### Azure Key Vault and Azure Active Directory Authentication Dependencies
 Projects that require either of the two features need to explicitly declare the dependency in their pom file.
 
-During federated authentication, SQL Server supplies a security token service URL (STSURL) and a target resource
-identifier (SPN) in FEDAUTHINFO. The driver uses these values according to the selected authentication flow and
+For federated authentication flows that request server metadata to acquire a token, SQL Server supplies a security
+token service URL (STSURL) and a target resource identifier (SPN) in FEDAUTHINFO. A pre-acquired `accessToken` is
+sent in the login exchange without requesting FEDAUTHINFO. The driver uses metadata according to the selected flow and
 passes them unchanged to application access-token callbacks. STSURL identifies the authentication authority;
 SPN identifies the resource for token acquisition, not a Kerberos SPN or an application's service-principal client ID.
 
 The driver does not impose a fixed authority or resource allowlist, preserving customer-configured authentication
 systems. Protocol checks and provider-specific parsing and token acquisition requirements still apply.
-Managed identity and DefaultAzureCredential use the resource but do not consume the server's STSURL.
-Application callbacks are responsible for applying their token acquisition requirements and validating destinations
-they use. Applications should connect only to SQL endpoints they trust to supply authentication metadata;
+The driver requires both STSURL and SPN to be present and nonblank in FEDAUTHINFO, even though managed identity and
+DefaultAzureCredential use only the resource and do not consume the server's STSURL.
+Before requesting a token, application callbacks should validate each server-supplied value they use, including
+the authority, tenant, and resource, against trusted application configuration independent of that metadata.
+The access-token callback sample illustrates token acquisition but omits these application-specific trust checks.
+Applications should connect only to SQL endpoints they trust to supply authentication metadata;
 TLS certificate validation authenticates the SQL endpoint, not the authority or resource it selects.
 
 ***For Example:*** If you are using *Azure Active Directory Authentication feature* then you need to declare the *azure-identity* dependency in your project's POM file. Please see the following snippet: 

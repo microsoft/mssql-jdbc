@@ -15,10 +15,6 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/)
 
 ### Changed
 
-- **Document Federated Authentication Metadata Design**
-  - **What was changed**: Explain server-supplied STSURL and SPN, their use by authentication flows and callbacks, and provider-specific requirements in internal comments, callback Javadoc, and README.
-  - **Impact**: Documentation only; no authentication behavior, public API signatures, or compatibility changes.
-
 - **Upgrade Azure SDK and Transitive Jackson Dependencies** [#3081](https://github.com/microsoft/mssql-jdbc/pull/3081)
   - **What was changed**: Upgraded `azure-security-keyvault-keys` to 4.11.3, `azure-identity` to 1.18.7, and `azure-core-http-netty` to 1.16.8, bringing in Jackson databind 2.18.11.
   - **Who benefits**: Applications using the optional Azure SDK integrations.

@@ -5,14 +5,15 @@ package com.microsoft.sqlserver.jdbc;
  *
  * During federated authentication, SQL Server supplies STSURL and SPN in the FEDAUTHINFO token. The driver passes
  * these values to the callback unchanged, without a fixed authority or resource allowlist, to support
- * customer-configured authentication systems. Protocol checks still apply. Before requesting a token, the callback
- * is responsible for meeting its provider's requirements and validating each server-supplied value it uses
- * (authority or target resource) against trusted application configuration.
+ * customer-configured authentication systems. Protocol checks and callback-specific token acquisition requirements
+ * still apply. Before requesting a token, callbacks should validate each server-supplied value they use, including
+ * the authority, tenant, and resource, against trusted application configuration independent of that metadata.
  */
 public interface SQLServerAccessTokenCallback {
 
     /**
      * For an example of callback usage, look under the project's code samples.
+     * The access-token callback sample omits application-specific authority and resource trust checks.
      *
      * Returns the access token for the authentication request
      *
