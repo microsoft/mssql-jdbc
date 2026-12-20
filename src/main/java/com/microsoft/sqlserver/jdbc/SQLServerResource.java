@@ -304,6 +304,8 @@ public final class SQLServerResource extends ListResourceBundle {
         {"R_UnexpectedDescribeParamFormat", "Internal error. The format of the resultset returned by sp_describe_parameter_encryption is invalid. One of the resultsets is missing."},
         {"R_InvalidEncryptionKeyOrdinal", "Internal error. The referenced column encryption key ordinal \"{0}\" is missing in the encryption metadata returned by sp_describe_parameter_encryption. Max ordinal is \"{1}\"."},
         {"R_MissingParamEncryptionMetadata", "Internal error. Metadata for some parameters in statement or procedure \"{0}\" is missing in the resultset returned by sp_describe_parameter_encryption."},
+        {"R_UnknownParamEncryptionMetadata", "Internal error. The resultset returned by sp_describe_parameter_encryption contains metadata for parameter \"{0}\", which is not a parameter of statement or procedure \"{1}\"."},
+        {"R_DuplicateParamEncryptionMetadata", "Internal error. The resultset returned by sp_describe_parameter_encryption contains more than one row for parameter \"{0}\" of statement or procedure \"{1}\"."},
         {"R_UnableRetrieveParameterMetadata", "Unable to retrieve parameter encryption metadata."},
         {"R_InvalidCipherTextSize", "Specified ciphertext has an invalid size of {0} bytes, which is below the minimum {1} bytes required for decryption."},
         {"R_InvalidAlgorithmVersion", "The specified ciphertext''s encryption algorithm version {0} does not match the expected encryption algorithm version {1} ."},

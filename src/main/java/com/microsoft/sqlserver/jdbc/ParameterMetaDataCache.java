@@ -83,6 +83,19 @@ class ParameterMetaDataCache {
             params[i].cryptoMeta = foundData;
         }
 
+        // A cached entry must not let a forced parameter be sent in plaintext. Treat it as a miss, so the metadata is
+        // requested from the server again and validated.
+        if (ParameterEncryptionMetadataValidator.findUnencryptedForcedParameter(params) >= 0) {
+            for (Parameter param : params) {
+                param.cryptoMeta = null;
+            }
+            if (metadataCacheLogger.isLoggable(java.util.logging.Level.FINEST)) {
+                metadataCacheLogger.finest("Cache Miss. Cache entry has no encryption metadata for a parameter "
+                        + "with Force Encryption set.");
+            }
+            return false;
+        }
+
         // Assign the key using a metadata copy. We shouldn't load from the cached version for security reasons.
         for (int i = 0; i < params.length; ++i) {
             try {
@@ -233,10 +246,13 @@ class ParameterMetaDataCache {
      *        The query executed by the user
      * @return A key value pair containing cache lookup key and enclave lookup key
      */
-    private static AbstractMap.SimpleEntry<String, String> getCacheLookupKeys(SQLServerConnection connection,
+    static AbstractMap.SimpleEntry<String, String> getCacheLookupKeys(SQLServerConnection connection,
             String userSql) {
 
+        // The server is part of the key, so metadata returned by one server is never used for another server that has
+        // a database with the same name.
         StringBuilder cacheLookupKeyBuilder = new StringBuilder();
+        cacheLookupKeyBuilder.append(connection.getServerName());
         cacheLookupKeyBuilder.append(":::");
         String databaseName = connection.activeConnectionProperties
                 .getProperty(SQLServerDriverStringProperty.DATABASE_NAME.toString());
