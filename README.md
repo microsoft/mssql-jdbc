@@ -138,8 +138,9 @@ DefaultAzureCredential use only the resource and do not consume the server's STS
 Before requesting a token, application callbacks should validate each server-supplied value they use, including
 the authority, tenant, and resource, against trusted application configuration independent of that metadata.
 The access-token callback sample illustrates token acquisition but omits these application-specific trust checks.
-Applications should connect only to SQL endpoints they trust to supply authentication metadata;
-TLS certificate validation authenticates the SQL endpoint, not the authority or resource it selects.
+Applications should connect only to SQL endpoints they trust to supply authentication metadata. Configure TLS to
+validate the server certificate and verify that it identifies the expected SQL endpoint. This does not verify the
+authority or resource the server selects.
 
 ***For Example:*** If you are using *Azure Active Directory Authentication feature* then you need to declare the *azure-identity* dependency in your project's POM file. Please see the following snippet: 
 
