@@ -5,10 +5,18 @@
 package com.microsoft.sqlserver.jdbc;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.URI;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import org.junit.jupiter.api.Test;
 
@@ -43,5 +51,48 @@ public class SQLServerMSAL4JUtilsTest {
         assertEquals(user, params.loginHint(), "loginHint should be propagated from the connection user");
         assertTrue(params.scopes().contains(spn + SQLServerMSAL4JUtils.SLASH_DEFAULT),
                 "scopes must contain the resource SPN with the /.default suffix");
+    }
+
+    /**
+     * The user principal name is usually an email address, so the FedAuth trace must not carry it.
+     */
+    @Test
+    public void testPasswordTokenTraceOmitsUser() throws Exception {
+        String user = "trace-user@example.invalid";
+        Logger logger = Logger.getLogger("com.microsoft.sqlserver.jdbc.SQLServerMSAL4JUtils");
+        Level previousLevel = logger.getLevel();
+        List<String> messages = new ArrayList<>();
+        Handler handler = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                messages.add(record.getMessage());
+            }
+
+            @Override
+            public void flush() {}
+
+            @Override
+            public void close() {}
+        };
+        handler.setLevel(Level.ALL);
+        logger.setLevel(Level.ALL);
+        logger.addHandler(handler);
+        try (SQLServerConnection connection = new SQLServerConnection("SQLServerMSAL4JUtilsTest")) {
+            SQLServerConnection.SqlFedAuthInfo fedAuthInfo = connection.new SqlFedAuthInfo();
+            fedAuthInfo.stsurl = "https://login.example.invalid/common";
+            fedAuthInfo.spn = "https://database.example.invalid";
+
+            // No identity provider answers there, so only the trace before the token request matters.
+            assertThrows(SQLServerException.class, () -> SQLServerMSAL4JUtils.getSqlFedAuthToken(fedAuthInfo, user,
+                    "not-a-password", "ActiveDirectoryPassword", 2000));
+        } finally {
+            logger.removeHandler(handler);
+            logger.setLevel(previousLevel);
+        }
+
+        assertFalse(messages.isEmpty(), "the token request should have been traced");
+        for (String message : messages) {
+            assertFalse(message.contains(user), "trace line carries the user: " + message);
+        }
     }
 }

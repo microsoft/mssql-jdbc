@@ -101,7 +101,7 @@ public final class SQLServerXAConnection extends SQLServerPooledConnection imple
                     + toString() + " Physical connection:" + getPhysicalConnection().toString());
 
         if (xaLogger.isLoggable(Level.FINER))
-            xaLogger.finer(ds.toString() + " user:" + user);
+            xaLogger.finer(ds.toString());
     }
 
     @Override

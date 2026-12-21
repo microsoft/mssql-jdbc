@@ -87,7 +87,7 @@ class SQLServerMSAL4JUtils {
         ExecutorService executorService = Executors.newSingleThreadExecutor();
 
         if (logger.isLoggable(Level.FINEST)) {
-            logger.finest(LOGCONTEXT + authenticationString + ": get FedAuth token for user: " + user);
+            logger.finest(LOGCONTEXT + authenticationString + ": get FedAuth token for user");
         }
 
         boolean isSemAcquired = false;
@@ -112,11 +112,11 @@ class SQLServerMSAL4JUtils {
                 TOKEN_CACHE_MAP.addEntry(hashedSecret, persistentTokenCacheAccessAspect);
 
                 if (logger.isLoggable(Level.FINER)) {
-                    logger.finer(LOGCONTEXT + ": cache token for user: " + user);
+                    logger.finer(LOGCONTEXT + ": cache token for user");
                 }
             } else {
                 if (logger.isLoggable(Level.FINER)) {
-                    logger.finer(LOGCONTEXT + ": retrieved cached token for user: " + user);
+                    logger.finer(LOGCONTEXT + ": retrieved cached token for user");
                 }
             }
 
@@ -131,9 +131,7 @@ class SQLServerMSAL4JUtils {
             final IAuthenticationResult authenticationResult = future.get(Math.min(millisecondsRemaining, TOKEN_WAIT_DURATION_MS), TimeUnit.MILLISECONDS);
 
             if (logger.isLoggable(Level.FINER)) {
-                logger.finer(
-                        LOGCONTEXT + (authenticationResult.account() != null ? authenticationResult.account().username()
-                                + ": " : "" + ACCESS_TOKEN_EXPIRE + authenticationResult.expiresOnDate()));
+                logger.finer(LOGCONTEXT + ACCESS_TOKEN_EXPIRE + authenticationResult.expiresOnDate());
             }
 
             return new SqlAuthenticationToken(authenticationResult.accessToken(), authenticationResult.expiresOnDate());
@@ -209,9 +207,7 @@ class SQLServerMSAL4JUtils {
             final IAuthenticationResult authenticationResult = future.get(Math.min(millisecondsRemaining, TOKEN_WAIT_DURATION_MS), TimeUnit.MILLISECONDS);
 
             if (logger.isLoggable(Level.FINER)) {
-                logger.finer(
-                        LOGCONTEXT + (authenticationResult.account() != null ? authenticationResult.account().username()
-                                + ": " : "" + ACCESS_TOKEN_EXPIRE + authenticationResult.expiresOnDate()));
+                logger.finer(LOGCONTEXT + ACCESS_TOKEN_EXPIRE + authenticationResult.expiresOnDate());
             }
 
             return new SqlAuthenticationToken(authenticationResult.accessToken(), authenticationResult.expiresOnDate());
@@ -338,9 +334,7 @@ class SQLServerMSAL4JUtils {
             final IAuthenticationResult authenticationResult = future.get(Math.min(millisecondsRemaining, TOKEN_WAIT_DURATION_MS), TimeUnit.MILLISECONDS);
 
             if (logger.isLoggable(Level.FINER)) {
-                logger.finer(
-                        LOGCONTEXT + (authenticationResult.account() != null ? authenticationResult.account().username()
-                                + ": " : "" + ACCESS_TOKEN_EXPIRE + authenticationResult.expiresOnDate()));
+                logger.finer(LOGCONTEXT + ACCESS_TOKEN_EXPIRE + authenticationResult.expiresOnDate());
             }
 
             return new SqlAuthenticationToken(authenticationResult.accessToken(), authenticationResult.expiresOnDate());
@@ -406,9 +400,7 @@ class SQLServerMSAL4JUtils {
             final IAuthenticationResult authenticationResult = future.get(Math.min(millisecondsRemaining, TOKEN_WAIT_DURATION_MS), TimeUnit.MILLISECONDS);
 
             if (logger.isLoggable(Level.FINER)) {
-                logger.finer(
-                        LOGCONTEXT + (authenticationResult.account() != null ? authenticationResult.account().username()
-                                + ": " : "" + ACCESS_TOKEN_EXPIRE + authenticationResult.expiresOnDate()));
+                logger.finer(LOGCONTEXT + ACCESS_TOKEN_EXPIRE + authenticationResult.expiresOnDate());
             }
 
             return new SqlAuthenticationToken(authenticationResult.accessToken(), authenticationResult.expiresOnDate());
@@ -434,7 +426,7 @@ class SQLServerMSAL4JUtils {
         ExecutorService executorService = Executors.newSingleThreadExecutor();
 
         if (logger.isLoggable(Level.FINER)) {
-            logger.finer(LOGCONTEXT + authenticationString + ": get FedAuth token interactive for user: " + user);
+            logger.finer(LOGCONTEXT + authenticationString + ": get FedAuth token interactive");
         }
 
         boolean isSemAcquired = false;
@@ -461,25 +453,14 @@ class SQLServerMSAL4JUtils {
             try {
                 Set<IAccount> accountsInCache = pca.getAccounts().join();
                 if (logger.isLoggable(Level.FINEST)) {
-                    StringBuilder acc = new StringBuilder();
-                    if (accountsInCache != null) {
-                        for (IAccount account : accountsInCache) {
-                            if (acc.length() != 0) {
-                                acc.append(", ");
-                            }
-                            acc.append(account.username());
-                        }
-                    }
-                    if (logger.isLoggable(Level.FINEST)) {
-                        logger.finest(LOGCONTEXT + "Accounts in cache = " + acc + ", size = "
-                                + (accountsInCache == null ? null : accountsInCache.size()) + ", user = " + user);
-                    }
+                    logger.finest(LOGCONTEXT + "Accounts in cache, size = "
+                            + (accountsInCache == null ? null : accountsInCache.size()));
                 }
                 if (null != accountsInCache && !accountsInCache.isEmpty() && null != user && !user.isEmpty()) {
                     IAccount account = getAccountByUsername(accountsInCache, user);
                     if (null != account) {
                         if (logger.isLoggable(Level.FINEST)) {
-                            logger.finest(LOGCONTEXT + "Silent authentication for user:" + user);
+                            logger.finest(LOGCONTEXT + "Silent authentication for user");
                         }
                         SilentParameters silentParameters = SilentParameters
                                 .builder(Collections.singleton(fedAuthInfo.spn + SLASH_DEFAULT), account).build();
@@ -510,9 +491,7 @@ class SQLServerMSAL4JUtils {
             }
 
             if (logger.isLoggable(Level.FINER)) {
-                logger.finer(
-                        LOGCONTEXT + (authenticationResult.account() != null ? authenticationResult.account().username()
-                                + ": " : "" + ACCESS_TOKEN_EXPIRE + authenticationResult.expiresOnDate()));
+                logger.finer(LOGCONTEXT + ACCESS_TOKEN_EXPIRE + authenticationResult.expiresOnDate());
             }
 
             return new SqlAuthenticationToken(authenticationResult.accessToken(), authenticationResult.expiresOnDate());
