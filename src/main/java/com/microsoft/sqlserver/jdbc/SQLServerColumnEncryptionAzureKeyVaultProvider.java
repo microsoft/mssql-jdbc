@@ -622,19 +622,19 @@ public class SQLServerColumnEncryptionAzureKeyVaultProvider extends SQLServerCol
      *
      * @param masterKeyPath
      *        Azure Key Vault key URL to validate.
+     * @return The validated URI host.
      * @throws SQLServerException
      *         if the path is empty, malformed, or does not match a trusted endpoint.
      */
-    private void validateNonEmptyAKVPath(String masterKeyPath) throws SQLServerException {
+    private String validateNonEmptyAKVPath(String masterKeyPath) throws SQLServerException {
         // throw appropriate error if masterKeyPath is null or empty
         if (null == masterKeyPath || masterKeyPath.trim().isEmpty()) {
             MessageFormat form = new MessageFormat(SQLServerException.getErrString("R_AKVPathNull"));
             Object[] msgArgs = {masterKeyPath};
             throw new SQLServerException(null, form.format(msgArgs), null, 0, false);
         } else {
-            URI parsedUri = null;
             try {
-                parsedUri = new URI(masterKeyPath);
+                URI parsedUri = new URI(masterKeyPath);
 
                 // A valid URI.
                 // Check if it is pointing to a trusted endpoint.
@@ -647,7 +647,7 @@ public class SQLServerColumnEncryptionAzureKeyVaultProvider extends SQLServerCol
                     // Match complete DNS labels rather than arbitrary hostname suffixes.
                     String suffix = trustedEndpoint.startsWith(".") ? trustedEndpoint : "." + trustedEndpoint;
                     if (null != host && (host.equals(trustedEndpoint) || host.endsWith(suffix))) {
-                        return;
+                        return parsedUri.getHost();
                     }
                 }
             } catch (URISyntaxException e) {
@@ -837,12 +837,14 @@ public class SQLServerColumnEncryptionAzureKeyVaultProvider extends SQLServerCol
      * @param masterKeyPath
      *        The key path for which the {@link KeyClient} will be created, if it does not exist.
      * @return The {@link KeyClient} associated with the key path.
+     * @throws SQLServerException
+     *         if the key path is invalid.
      */
-    private KeyClient getKeyClient(String masterKeyPath) {
+    private KeyClient getKeyClient(String masterKeyPath) throws SQLServerException {
         if (cachedKeyClients.containsKey(masterKeyPath)) {
             return cachedKeyClients.get(masterKeyPath);
         }
-        String vaultUrl = getVaultUrl(masterKeyPath);
+        String vaultUrl = "https://" + validateNonEmptyAKVPath(masterKeyPath);
 
         KeyClient keyClient;
         if (null != credential) {
@@ -852,19 +854,6 @@ public class SQLServerColumnEncryptionAzureKeyVaultProvider extends SQLServerCol
         }
         cachedKeyClients.putIfAbsent(masterKeyPath, keyClient);
         return cachedKeyClients.get(masterKeyPath);
-    }
-
-    /**
-     * Returns the vault url extracted from the master key path.
-     * 
-     * @param masterKeyPath
-     *        The master key path.
-     * @return The vault url.
-     */
-    private static String getVaultUrl(String masterKeyPath) {
-        String[] keyTokens = masterKeyPath.split("/");
-        String hostName = keyTokens[2];
-        return "https://" + hostName;
     }
 
     /**

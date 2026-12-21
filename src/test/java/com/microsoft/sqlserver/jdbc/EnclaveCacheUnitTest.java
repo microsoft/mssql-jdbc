@@ -12,11 +12,14 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.withSettings;
 
 import java.lang.reflect.Field;
 import java.sql.Connection;
@@ -38,8 +41,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.MockedConstruction;
 
 import com.azure.core.credential.TokenCredential;
+import com.azure.security.keyvault.keys.KeyClient;
+import com.azure.security.keyvault.keys.KeyClientBuilder;
 import com.azure.security.keyvault.keys.cryptography.CryptographyClient;
 import com.azure.security.keyvault.keys.cryptography.models.SignResult;
 import com.azure.security.keyvault.keys.cryptography.models.SignatureAlgorithm;
@@ -361,6 +367,29 @@ public class EnclaveCacheUnitTest {
             }
         } finally {
             endpoints.remove(endpoint);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"test.vault.azure.net", "user@test.vault.azure.net:8443"})
+    void metadataCacheMissUsesValidatedVaultHost(String authority) throws Exception {
+        TokenCredential credential = mock(TokenCredential.class);
+        SQLServerColumnEncryptionAzureKeyVaultProvider provider = new SQLServerColumnEncryptionAzureKeyVaultProvider(
+                credential);
+        KeyClient keyClient = mock(KeyClient.class);
+        String path = "https://" + authority + "/keys/cmk/version";
+
+        try (MockedConstruction<KeyClientBuilder> builders = mockConstruction(KeyClientBuilder.class,
+                withSettings().defaultAnswer(RETURNS_SELF),
+                (builder, context) -> when(builder.buildClient()).thenReturn(keyClient))) {
+            SQLServerException error = assertThrows(SQLServerException.class,
+                    () -> provider.signColumnMasterKeyMetadata(path, true));
+
+            assertEquals(MessageFormat.format(SQLServerException.getErrString("R_AKVKeyNotFound"), "version"),
+                    error.getMessage());
+            assertEquals(1, builders.constructed().size());
+            verify(builders.constructed().get(0)).vaultUrl("https://test.vault.azure.net");
+            verify(keyClient).getKey("cmk", "version");
         }
     }
 
