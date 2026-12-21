@@ -355,19 +355,25 @@ public class EnclaveCacheUnitTest {
             assertArrayEquals(SIGNATURE, provider.signColumnMasterKeyMetadata(trusted, true));
             assertTrue(provider.verifyColumnMasterKeyMetadata(trusted, true, SIGNATURE));
 
-            String untrusted = "https://notmetadata-test.invalid/keys/cmk/version";
-            CryptographyClient client = cacheClient(provider, untrusted);
-            String expected = MessageFormat.format(SQLServerException.getErrString("R_AKVMasterKeyPathInvalid"),
-                    untrusted);
-            assertEquals(expected,
-                    assertThrows(SQLServerException.class, () -> provider.signColumnMasterKeyMetadata(untrusted, true))
-                            .getMessage());
-            assertEquals(expected, assertThrows(SQLServerException.class,
-                    () -> provider.verifyColumnMasterKeyMetadata(untrusted, true, SIGNATURE)).getMessage());
-            verifyNoInteractions(client);
+            assertUntrustedMetadataPath(provider, "https://notmetadata-test.invalid/keys/cmk/version");
+            if (endpoint.startsWith(".")) {
+                assertUntrustedMetadataPath(provider, "https://metadata-test.invalid/keys/cmk/version");
+            }
         } finally {
             endpoints.remove(endpoint);
         }
+    }
+
+    private static void assertUntrustedMetadataPath(SQLServerColumnEncryptionAzureKeyVaultProvider provider,
+            String path) throws Exception {
+        CryptographyClient client = cacheClient(provider, path);
+        String expected = MessageFormat.format(SQLServerException.getErrString("R_AKVMasterKeyPathInvalid"), path);
+        assertEquals(expected,
+                assertThrows(SQLServerException.class, () -> provider.signColumnMasterKeyMetadata(path, true))
+                        .getMessage());
+        assertEquals(expected, assertThrows(SQLServerException.class,
+                () -> provider.verifyColumnMasterKeyMetadata(path, true, SIGNATURE)).getMessage());
+        verifyNoInteractions(client);
     }
 
     /**
