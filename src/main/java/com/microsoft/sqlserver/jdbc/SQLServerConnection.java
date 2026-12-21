@@ -2354,7 +2354,13 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
             bulkCopyOperationCache.clear();
         }
 
-        setSessionProperties(true);
+        setSessionProperties();
+        String isolation = activeConnectionProperties
+                .getProperty(SQLServerDriverStringProperty.DEFAULT_TRANSACTION_ISOLATION.toString());
+        if ((null == isolation || isolation.isEmpty()) && !isAzureSynapseDedicated()) {
+            // SQL Server's session reset does not restore isolation; dedicated Synapse rejects READ COMMITTED.
+            setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+        }
     }
 
     /**
@@ -3912,7 +3918,7 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
             state = State.OPENED;
             // Recovery restores the current session state; do not overwrite it with login defaults.
             if (!sessionRecovery.isReconnectRunning()) {
-                setSessionProperties(false);
+                setSessionProperties();
             }
 
             // Socket timeout is bounded by loginTimeout during the login phase.
@@ -3936,7 +3942,7 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
         return this;
     }
 
-    private void setSessionProperties(boolean resetOptions) throws SQLServerException {
+    private void setSessionProperties() throws SQLServerException {
         // check QUOTED_IDENTIFIER property
         String quotedIdentifierProperty = SQLServerDriverStringProperty.QUOTED_IDENTIFIER.toString();
         String quotedIdentifierValue = activeConnectionProperties.getProperty(quotedIdentifierProperty);
@@ -3988,10 +3994,6 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
                         new Object[] {toString(), defaultTxnIsolationValue, levelNum});
             }
             setTransactionIsolation(levelNum);
-        } else if (resetOptions && !isAzureSynapseDedicated()) {
-            // SQL Server's session reset does not restore the transaction isolation level.
-            // Dedicated Synapse pools reject READ COMMITTED; retain their server-managed isolation.
-            setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
         }
     }
 

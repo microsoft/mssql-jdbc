@@ -80,6 +80,37 @@ public class SQLServerConnectionUnitTest {
     SQLServerConnection mockConnection;
     Logger mockLogger;
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void testSessionPropertiesAppliesOnlyConfiguredIsolation(boolean configured) throws Exception {
+        Properties properties = new Properties();
+        if (configured) {
+            properties.setProperty("defaultTransactionIsolation", "SERIALIZABLE");
+        }
+        SQLServerConnection con = pooledResetConnection(properties);
+        Method method = SQLServerConnection.class.getDeclaredMethod("setSessionProperties");
+        method.setAccessible(true);
+
+        method.invoke(con);
+
+        if (configured) {
+            verify(con).setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
+        } else {
+            verify(con, never()).setTransactionIsolation(anyInt());
+        }
+        verify(con, never()).executeCommand(any(TDSCommand.class));
+        verify(con, never()).createStatement();
+    }
+
+    @Test
+    void testPooledResetTreatsEmptyIsolationAsUnconfigured() throws Exception {
+        Properties properties = new Properties();
+        properties.setProperty("defaultTransactionIsolation", "");
+        SQLServerConnection con = pooledResetConnection(properties);
+        con.resetPooledConnection();
+        verify(con).setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+    }
+
     @Test
     void testPooledResetExplicitlyRestoresDefaultIsolation() throws Exception {
         SQLServerConnection con = pooledResetConnection(new Properties());
