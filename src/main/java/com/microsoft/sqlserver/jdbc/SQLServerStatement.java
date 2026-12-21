@@ -200,6 +200,10 @@ public class SQLServerStatement implements ISQLServerStatement {
      */
     private transient PerformanceLog.Scope firstPacketToFirstResponseScope;
 
+    /** Raw SQL is callback-scoped only; lifecycle snapshots never retain it. */
+    private transient String telemetryUserSql;
+    transient String telemetryBatchApi;
+
     String getClassNameLogging() {
         return loggingClassName;
     }
@@ -263,30 +267,43 @@ public class SQLServerStatement implements ISQLServerStatement {
      * PrepStmtBatchExecCmd).
      */
     final void executeStatement(TDSCommand newStmtCmd) throws SQLServerException, SQLTimeoutException {
-        // Ensure that any response left over from a previous execution has been
-        // completely processed. There may be ENVCHANGEs in that response that
-        // we must acknowledge before proceeding.
-        discardLastExecutionResults();
+        executeStatement(newStmtCmd, telemetryBatchApi);
+    }
 
-        // make sure statement hasn't been closed due to closeOnCompletion
-        checkClosed();
-
-        execProps = new ExecuteProperties(this);
-
-        boolean cont;
-        int retryAttempt = 0;
-        ConfigurableRetryLogic crl = ConfigurableRetryLogic.getInstance();
-
-        do {
-            cont = false;
-            
-            // Start request build time tracking for this execution attempt.
-            startCreationToFirstPacketTracking();
-            
+    final void executeStatement(TDSCommand newStmtCmd,
+            String statementApi) throws SQLServerException, SQLTimeoutException {
+        String telemetrySql = this instanceof SQLServerPreparedStatement
+                ? ((SQLServerPreparedStatement) this).userSQL
+                : newStmtCmd instanceof StmtExecCmd ? ((StmtExecCmd) newStmtCmd).sql : null;
+        telemetryUserSql = telemetrySql;
+        try (PerformanceLog.Scope invocationScope = PerformanceLog.createStatementInvocationScope(this, telemetrySql,
+                statementApi)) {
             try {
-                // (Re)execute this Statement with the new command
-                executeCommand(newStmtCmd);
-            } catch (SQLServerException e) {
+                // Ensure that any response left over from a previous execution has been completely processed.
+                discardLastExecutionResults();
+                checkClosed();
+                execProps = new ExecuteProperties(this);
+
+                boolean cont;
+                int retryAttempt = 0;
+                ConfigurableRetryLogic crl = ConfigurableRetryLogic.getInstance();
+
+                do {
+                    cont = false;
+                    boolean ownsAttempt = telemetryBatchApi == null;
+                    try {
+                        PerformanceLog.createStatementAttemptScope(this, telemetrySql);
+                        startCreationToFirstPacketTracking();
+                        try {
+                            executeCommand(newStmtCmd);
+                        } catch (SQLServerException e) {
+                            if (creationToFirstPacketScope != null) {
+                                creationToFirstPacketScope.setException(e);
+                            }
+                            StatementPerformanceState.Node attempt = StatementPerformanceState.currentAttempt(this);
+                            if (attempt != null) {
+                                attempt.scope.setException(e);
+                            }
                 SQLServerError sqlServerError = e.getSQLServerError();
                 ConfigurableRetryRule rule = null;
 
@@ -313,13 +330,18 @@ public class SQLServerStatement implements ISQLServerStatement {
                             MessageFormat form = new MessageFormat(
                                     SQLServerException.getErrString("R_InvalidRetryInterval"));
                             Object[] msgArgs = {timeToWait, queryTimeout};
-                            throw new SQLServerException(null, form.format(msgArgs), null, 0, true);
+                            SQLServerException retryFailure = new SQLServerException(null, form.format(msgArgs), null, 0,
+                                    true);
+                            recordRequestBuildFailure(retryFailure);
+                            throw retryFailure;
                         }
                         
                         // Note: The finally block closes the creationToFirstPacketScope BEFORE we sleep here.
                         // This is intentional - the retry backoff time should not be included in metrics.
                         // A new scope will be started at the top of the next loop iteration.
-                        
+                        PerformanceLog.recordStatementRetry(this, TimeUnit.SECONDS.toMillis(timeToWait));
+                        endCreationToFirstPacketTracking();
+                        PerformanceLog.completeStatementAttempt(this, null);
                         try {
                             Thread.sleep(TimeUnit.SECONDS.toMillis(timeToWait));
                         } catch (InterruptedException ex) {
@@ -327,6 +349,8 @@ public class SQLServerStatement implements ISQLServerStatement {
                         }
                         cont = true;
                         retryAttempt++;
+                    } else {
+                        throw e;
                     }
                 } else if (e.getDriverErrorCode() == SQLServerException.ERROR_QUERY_TIMEOUT) {
                     if (e.getCause() == null) {
@@ -336,7 +360,7 @@ public class SQLServerStatement implements ISQLServerStatement {
                 } else {
                     throw e;
                 }
-            } finally {
+                        } finally {
                 // Close the request build scope in finally block to ensure it's closed on ALL paths:
                 // 1. Success path - statement executed successfully
                 // 2. Retry path - exception caught but retrying (scope must close before sleep)
@@ -349,8 +373,38 @@ public class SQLServerStatement implements ISQLServerStatement {
                 if (newStmtCmd.wasExecuted()) {
                     lastStmtExecCmd = newStmtCmd;
                 }
+                        }
+                    } finally {
+                        if (ownsAttempt) {
+                            PerformanceLog.completeStatementAttempt(this, null);
+                        }
+                    }
+                } while (cont);
+            } catch (SQLTimeoutException e) {
+                invocationScope.setException(e);
+                throw e;
+            } catch (SQLServerException e) {
+                invocationScope.setException(e);
+                throw e;
             }
-        } while (cont);
+        } finally {
+            telemetryUserSql = null;
+        }
+    }
+
+    String statementProtocol() {
+        return executedSqlDirectly || executeMethod == EXECUTE_BATCH ? "sql_batch" : "rpc";
+    }
+
+    String statementProtocolOperation(PerformanceActivity activity) {
+        return executeMethod == EXECUTE_BATCH ? "direct_sql_batch" : executedSqlDirectly ? "direct_sql" : "cursor_open";
+    }
+
+    int statementBatchSize() {
+        return this instanceof SQLServerPreparedStatement
+                ? (((SQLServerPreparedStatement) this).batchParamValues == null ? 0
+                                                                                : ((SQLServerPreparedStatement) this).batchParamValues.size())
+                : batchStatementBuffer.size();
     }
 
     /**
@@ -380,8 +434,8 @@ public class SQLServerStatement implements ISQLServerStatement {
                 PerformanceLog.perfLoggerStatement, 
                 connection,
                 getStatementID(), 
-                null,
-                null,
+                this,
+                telemetryUserSql,
                 PerformanceActivity.STATEMENT_REQUEST_BUILD
             );
         }
@@ -408,8 +462,8 @@ public class SQLServerStatement implements ISQLServerStatement {
                 PerformanceLog.perfLoggerStatement,
                 connection,
                 getStatementID(),
-                null,
-                null,
+                this,
+                telemetryUserSql,
                 PerformanceActivity.STATEMENT_FIRST_SERVER_RESPONSE
             );
         }
@@ -423,6 +477,18 @@ public class SQLServerStatement implements ISQLServerStatement {
         if (firstPacketToFirstResponseScope != null) {
             firstPacketToFirstResponseScope.close();
             firstPacketToFirstResponseScope = null;
+        }
+    }
+
+    final void recordFirstResponseFailure(SQLServerException failure) {
+        if (firstPacketToFirstResponseScope != null) {
+            firstPacketToFirstResponseScope.setException(failure);
+        }
+    }
+
+    final void recordRequestBuildFailure(Exception failure) {
+        if (creationToFirstPacketScope != null) {
+            creationToFirstPacketScope.setException(failure);
         }
     }
 
@@ -924,18 +990,28 @@ public class SQLServerStatement implements ISQLServerStatement {
             loggerExternal.finer(toString() + ACTIVITY_ID + ActivityCorrelator.getCurrent().toString());
         }
         checkClosed();
-        executeStatement(new StmtExecCmd(this, sql, EXECUTE_UPDATE, NO_GENERATED_KEYS));
+        StmtExecCmd command = new StmtExecCmd(this, sql, EXECUTE_UPDATE, NO_GENERATED_KEYS);
+        // The JDBC invocation includes result validation after the execution attempt has completed.
+        try (PerformanceLog.Scope invocation = PerformanceLog.createStatementInvocationScope(this, sql)) {
+            try {
+                executeStatement(command);
 
-        // this shouldn't happen, caller probably meant to call executeLargeUpdate
-        if (updateCount < Integer.MIN_VALUE || updateCount > Integer.MAX_VALUE)
-            SQLServerException.makeFromDriverError(connection, this,
-                    SQLServerException.getErrString("R_updateCountOutofRange"), null, true);
+                // this shouldn't happen, caller probably meant to call executeLargeUpdate
+                if (updateCount < Integer.MIN_VALUE || updateCount > Integer.MAX_VALUE)
+                        SQLServerException.makeFromDriverErrorWithResourceKey(connection, this,
+                            SQLServerException.getErrString("R_updateCountOutofRange"), null, true,
+                            "R_updateCountOutofRange");
 
-        if (loggerExternal.isLoggable(Level.FINER)) {
-            loggerExternal.exiting(getClassNameLogging(), "executeUpdate", updateCount);
+                if (loggerExternal.isLoggable(Level.FINER)) {
+                    loggerExternal.exiting(getClassNameLogging(), "executeUpdate", updateCount);
+                }
+
+                return (int) updateCount;
+            } catch (SQLException e) {
+                invocation.setException(e);
+                throw e;
+            }
         }
-
-        return (int) updateCount;
     }
 
     @Override
@@ -948,7 +1024,7 @@ public class SQLServerStatement implements ISQLServerStatement {
             loggerExternal.finer(toString() + ACTIVITY_ID + ActivityCorrelator.getCurrent().toString());
         }
         checkClosed();
-        executeStatement(new StmtExecCmd(this, sql, EXECUTE_UPDATE, NO_GENERATED_KEYS));
+        executeStatement(new StmtExecCmd(this, sql, EXECUTE_UPDATE, NO_GENERATED_KEYS), "execute_large_update");
 
         if (loggerExternal.isLoggable(Level.FINER)) {
             loggerExternal.exiting(getClassNameLogging(), "executeLargeUpdate", updateCount);
@@ -992,6 +1068,7 @@ public class SQLServerStatement implements ISQLServerStatement {
             this.sql = sql;
             this.executeMethod = executeMethod;
             this.autoGeneratedKeys = autoGeneratedKeys;
+            stmt.executeMethod = executeMethod;
         }
 
         final boolean doExecute() throws SQLServerException {
@@ -1114,6 +1191,9 @@ public class SQLServerStatement implements ISQLServerStatement {
                     startFirstPacketToFirstResponseTracking();
                     try {
                         ensureExecuteResultsReader(execCmd.startResponse(isResponseBufferingAdaptive));
+                    } catch (SQLServerException e) {
+                        firstPacketToFirstResponseScope.setException(e);
+                        throw e;
                     } finally {
                         endFirstPacketToFirstResponseTracking();
                     }
@@ -1130,16 +1210,17 @@ public class SQLServerStatement implements ISQLServerStatement {
         // If execution produced no result set, then throw an exception if executeQuery() was used.
         if (null == resultSet) {
             if (EXECUTE_QUERY == executeMethod) {
-                SQLServerException.makeFromDriverError(connection, this,
-                        SQLServerException.getErrString("R_noResultset"), null, true);
+                SQLServerException.makeFromDriverErrorWithResourceKey(connection, this,
+                    SQLServerException.getErrString("R_noResultset"), null, true, "R_noResultset");
             }
         }
         // Otherwise, if execution produced a result set, then throw an exception
         // if executeUpdate() or executeBatch() was used.
         else {
             if (EXECUTE_UPDATE == executeMethod || EXECUTE_BATCH == executeMethod) {
-                SQLServerException.makeFromDriverError(connection, this,
-                        SQLServerException.getErrString("R_resultsetGeneratedForUpdate"), null, false);
+                SQLServerException.makeFromDriverErrorWithResourceKey(connection, this,
+                    SQLServerException.getErrString("R_resultsetGeneratedForUpdate"), null, false,
+                    "R_resultsetGeneratedForUpdate");
             }
         }
     }
@@ -1157,6 +1238,7 @@ public class SQLServerStatement implements ISQLServerStatement {
         StmtBatchExecCmd(SQLServerStatement stmt) {
             super(stmt.toString() + " executeBatch", stmt.queryTimeout, stmt.cancelQueryTimeoutSeconds);
             this.stmt = stmt;
+            stmt.executeMethod = EXECUTE_BATCH;
         }
 
         final boolean doExecute() throws SQLServerException {
@@ -1213,6 +1295,9 @@ public class SQLServerStatement implements ISQLServerStatement {
                 startFirstPacketToFirstResponseTracking();
                 try {
                     ensureExecuteResultsReader(execCmd.startResponse(isResponseBufferingAdaptive));
+                } catch (SQLServerException e) {
+                    firstPacketToFirstResponseScope.setException(e);
+                    throw e;
                 } finally {
                     endFirstPacketToFirstResponseTracking();
                 }
@@ -1227,8 +1312,9 @@ public class SQLServerStatement implements ISQLServerStatement {
 
         // If execution produced a result set, then throw an exception
         if (null != resultSet) {
-            SQLServerException.makeFromDriverError(connection, this,
-                    SQLServerException.getErrString("R_resultsetGeneratedForUpdate"), null, false);
+                SQLServerException.makeFromDriverErrorWithResourceKey(connection, this,
+                    SQLServerException.getErrString("R_resultsetGeneratedForUpdate"), null, false,
+                    "R_resultsetGeneratedForUpdate");
         }
     }
 
@@ -2256,6 +2342,27 @@ public class SQLServerStatement implements ISQLServerStatement {
      */
     @Override
     public int[] executeBatch() throws SQLServerException, BatchUpdateException, SQLTimeoutException {
+        executeMethod = EXECUTE_BATCH;
+        telemetryBatchApi = "execute_batch";
+        try (PerformanceLog.Scope invocation = PerformanceLog.createStatementInvocationScope(this, null)) {
+            try {
+                if (!batchStatementBuffer.isEmpty()) {
+                    PerformanceLog.createStatementAttemptScope(this, null);
+                }
+                return executeBatchInternal();
+            } catch (SQLException e) {
+                PerformanceLog.completeStatementAttempt(this, e);
+                invocation.setException(e);
+                throw e;
+            } finally {
+                PerformanceLog.completeStatementAttempt(this, null);
+            }
+        } finally {
+            telemetryBatchApi = null;
+        }
+    }
+
+    private int[] executeBatchInternal() throws SQLServerException, BatchUpdateException, SQLTimeoutException {
         if (loggerExternal.isLoggable(Level.FINER)) {
             loggerExternal.entering(getClassNameLogging(), "executeBatch");
         }
@@ -2318,6 +2425,7 @@ public class SQLServerStatement implements ISQLServerStatement {
 
             // If we had any errors then throw a BatchUpdateException with the partial results.
             if (null != lastError) {
+                StatementPerformanceState.recordBatchExceptionSource(this, lastError);
                 throw new BatchUpdateException(lastError.getMessage(), lastError.getSQLState(),
                         lastError.getErrorCode(), updateCounts);
             }
@@ -2336,6 +2444,27 @@ public class SQLServerStatement implements ISQLServerStatement {
 
     @Override
     public long[] executeLargeBatch() throws SQLServerException, BatchUpdateException, SQLTimeoutException {
+        executeMethod = EXECUTE_BATCH;
+        telemetryBatchApi = "execute_large_batch";
+        try (PerformanceLog.Scope invocation = PerformanceLog.createStatementInvocationScope(this, null)) {
+            try {
+                if (!batchStatementBuffer.isEmpty()) {
+                    PerformanceLog.createStatementAttemptScope(this, null);
+                }
+                return executeLargeBatchInternal();
+            } catch (SQLException e) {
+                PerformanceLog.completeStatementAttempt(this, e);
+                invocation.setException(e);
+                throw e;
+            } finally {
+                PerformanceLog.completeStatementAttempt(this, null);
+            }
+        } finally {
+            telemetryBatchApi = null;
+        }
+    }
+
+    private long[] executeLargeBatchInternal() throws SQLServerException, BatchUpdateException, SQLTimeoutException {
 
         if (loggerExternal.isLoggable(Level.FINER)) {
             loggerExternal.entering(getClassNameLogging(), "executeLargeBatch");
@@ -2398,6 +2527,7 @@ public class SQLServerStatement implements ISQLServerStatement {
 
             // If we had any errors then throw a BatchUpdateException with the partial results.
             if (null != lastError) {
+                StatementPerformanceState.recordBatchExceptionSource(this, lastError);
                 DriverJDBCVersion.throwBatchUpdateException(lastError, updateCounts);
             }
             if (loggerExternal.isLoggable(Level.FINER)) {
@@ -2528,6 +2658,9 @@ public class SQLServerStatement implements ISQLServerStatement {
                 startFirstPacketToFirstResponseTracking();
                 try {
                     ensureExecuteResultsReader(execCmd.startResponse(isResponseBufferingAdaptive));
+                } catch (SQLServerException e) {
+                    firstPacketToFirstResponseScope.setException(e);
+                    throw e;
                 } finally {
                     endFirstPacketToFirstResponseTracking();
                 }
@@ -2627,18 +2760,27 @@ public class SQLServerStatement implements ISQLServerStatement {
             Object[] msgArgs = {autoGeneratedKeys};
             SQLServerException.makeFromDriverError(connection, this, form.format(msgArgs), null, false);
         }
-        executeStatement(new StmtExecCmd(this, sql, EXECUTE_UPDATE, autoGeneratedKeys));
+        StmtExecCmd command = new StmtExecCmd(this, sql, EXECUTE_UPDATE, autoGeneratedKeys);
+        try (PerformanceLog.Scope invocation = PerformanceLog.createStatementInvocationScope(this, sql)) {
+            try {
+                executeStatement(command);
 
-        // this shouldn't happen, caller probably meant to call executeLargeUpdate
-        if (updateCount < Integer.MIN_VALUE || updateCount > Integer.MAX_VALUE)
-            SQLServerException.makeFromDriverError(connection, this,
-                    SQLServerException.getErrString("R_updateCountOutofRange"), null, true);
+                // this shouldn't happen, caller probably meant to call executeLargeUpdate
+                if (updateCount < Integer.MIN_VALUE || updateCount > Integer.MAX_VALUE)
+                    SQLServerException.makeFromDriverErrorWithResourceKey(connection, this,
+                        SQLServerException.getErrString("R_updateCountOutofRange"), null, true,
+                        "R_updateCountOutofRange");
 
-        if (loggerExternal.isLoggable(Level.FINER)) {
-            loggerExternal.exiting(getClassNameLogging(), "executeUpdate", updateCount);
+                if (loggerExternal.isLoggable(Level.FINER)) {
+                    loggerExternal.exiting(getClassNameLogging(), "executeUpdate", updateCount);
+                }
+
+                return (int) updateCount;
+            } catch (SQLException e) {
+                invocation.setException(e);
+                throw e;
+            }
         }
-
-        return (int) updateCount;
     }
 
     @Override
@@ -2657,7 +2799,7 @@ public class SQLServerStatement implements ISQLServerStatement {
             Object[] msgArgs = {autoGeneratedKeys};
             SQLServerException.makeFromDriverError(connection, this, form.format(msgArgs), null, false);
         }
-        executeStatement(new StmtExecCmd(this, sql, EXECUTE_UPDATE, autoGeneratedKeys));
+        executeStatement(new StmtExecCmd(this, sql, EXECUTE_UPDATE, autoGeneratedKeys), "execute_large_update");
         if (loggerExternal.isLoggable(Level.FINER)) {
             loggerExternal.exiting(getClassNameLogging(), "executeLargeUpdate", updateCount);
         }
@@ -3143,7 +3285,7 @@ final class JDBCSyntaxTranslator {
     }
 
     // This pattern matches the LIMIT syntax with an OFFSET clause. The driver does not support OFFSET expression in the
-    // LIMIT clause.
+    // LIMIT escape syntax.
     // It will throw an exception if OFFSET is present in the LIMIT escape syntax.
     private final static Pattern LIMIT_SYNTAX_WITH_OFFSET = Pattern
             .compile("\\{\\s*[lL][iI][mM][iI][tT]\\s+(.*)\\s+[oO][fF][fF][sS][eE][tT]\\s+(.*)\\}");

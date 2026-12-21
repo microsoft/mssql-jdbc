@@ -6,6 +6,12 @@ This document describes the performance metrics instrumentation in the JDBC driv
 
 The driver provides fine-grained performance tracking for both connection and statement operations. Metrics are published via `PerformanceLogCallback` (if registered) and/or logged via Java logging.
 
+### Lifecycle Events
+
+Callbacks can override `publish(PerformanceLogEvent)` to receive connection and statement lifecycle START and END events. Events carry scope and parent IDs, timestamps, duration, and approved metadata. Lifecycle event times use nanoseconds regardless of `useNanoseconds()`; the existing duration callbacks retain their configured units.
+
+Event exceptions and callback-scoped SQL can contain sensitive data. Handle them only within a trusted process and sanitize or discard them before asynchronous storage or export. Callback implementations should return promptly; the driver isolates callback failures from SQL operations.
+
 ## Configuration
 
 Performance metrics can be enabled via two mechanisms:
@@ -99,20 +105,24 @@ SQLServerDriver.registerPerformanceLogCallback(new PerformanceLogCallback() {
 **`getCurrentUserSql()`** returns the SQL text submitted by the application:
 - For `Statement`: the SQL string passed to `executeQuery(sql)`, `execute(sql)`, etc.
 - For `PreparedStatement`/`CallableStatement`: the SQL passed to `prepareStatement(sql)` or `prepareCall(sql)`
-- Returns `null` for connection-level activities and sub-activities (REQUEST_BUILD, FIRST_SERVER_RESPONSE)
+- Returns `null` for connection-level callbacks and legacy sub-activity callbacks (REQUEST_BUILD, FIRST_SERVER_RESPONSE)
 
 **`getCurrentStatementType()`** returns a `StatementType` enum value:
 - `StatementType.STATEMENT` — plain `java.sql.Statement`
 - `StatementType.PREPARED_STATEMENT` — `java.sql.PreparedStatement`
 - `StatementType.CALLABLE_STATEMENT` — `java.sql.CallableStatement`
-- `null` — for connection-level activities and sub-activities
+- `null` — for connection-level callbacks and legacy sub-activity callbacks
 
 These methods are only valid **inside** a `publish()` invocation. Calling them outside
 `publish()` (e.g., from another thread or after `publish()` returns) will return `null`.
 
-> **Note**: Sub-activities like `STATEMENT_REQUEST_BUILD` and `STATEMENT_FIRST_SERVER_RESPONSE`
-> do not provide SQL or statement type information. Only the top-level execution activities
-> (`STATEMENT_EXECUTE`, `STATEMENT_PREPEXEC`, `STATEMENT_PREPARE`) populate these values.
+> **Note**: Legacy duration callbacks for `STATEMENT_REQUEST_BUILD` and
+> `STATEMENT_FIRST_SERVER_RESPONSE` do not provide SQL or statement type. Their lifecycle
+> START and END callbacks can access both values when available. The snapshots do not retain SQL.
+
+Prepared batches sent as RPCs retain one legacy `STATEMENT_EXECUTE` sample for the entire batch,
+even when lifecycle events describe multiple server calls. Lifecycle statement invocations report
+`execute_large_update` for `executeLargeUpdate()` rather than `execute_update`.
 
 #### Accessing the Application Name
 
@@ -151,7 +161,7 @@ For two pools sharing one registered callback, this yields:
 ```
 
 Unlike `getCurrentUserSql()`, this value is available for **both** connection-level and
-statement-level activities, including `PRELOGIN`, `LOGIN`, and `CONNECTION`. When the
+statement-level activities in legacy and lifecycle callbacks. When the
 `applicationName` property is not set, it returns the driver default,
 `"Microsoft JDBC Driver for SQL Server"`.
 
