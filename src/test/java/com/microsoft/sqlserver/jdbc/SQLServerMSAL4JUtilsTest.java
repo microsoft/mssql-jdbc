@@ -10,9 +10,11 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.lang.reflect.Field;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
@@ -79,10 +81,14 @@ public class SQLServerMSAL4JUtilsTest {
         logger.addHandler(handler);
         try (SQLServerConnection connection = new SQLServerConnection("SQLServerMSAL4JUtilsTest")) {
             SQLServerConnection.SqlFedAuthInfo fedAuthInfo = connection.new SqlFedAuthInfo();
-            fedAuthInfo.stsurl = "https://login.example.invalid/common";
+            // An authority that is not a URL fails in the MSAL builder, before any request leaves the machine.
+            fedAuthInfo.stsurl = "not a url";
             fedAuthInfo.spn = "https://database.example.invalid";
 
-            // No identity provider answers there, so only the trace before the token request matters.
+            // The first call caches an entry for the user; the second, once it has expired, replaces it.
+            assertThrows(SQLServerException.class, () -> SQLServerMSAL4JUtils.getSqlFedAuthToken(fedAuthInfo, user,
+                    "not-a-password", "ActiveDirectoryPassword", 2000));
+            expireTokenCache();
             assertThrows(SQLServerException.class, () -> SQLServerMSAL4JUtils.getSqlFedAuthToken(fedAuthInfo, user,
                     "not-a-password", "ActiveDirectoryPassword", 2000));
         } finally {
@@ -90,9 +96,21 @@ public class SQLServerMSAL4JUtilsTest {
             logger.setLevel(previousLevel);
         }
 
-        assertFalse(messages.isEmpty(), "the token request should have been traced");
+        assertTrue(messages.stream().anyMatch(m -> m.contains("entry expired")),
+                "the expired cache entry should have been traced: " + messages);
         for (String message : messages) {
             assertFalse(message.contains(user), "trace line carries the user: " + message);
+        }
+    }
+
+    private static void expireTokenCache() throws Exception {
+        Field mapField = SQLServerMSAL4JUtils.class.getDeclaredField("TOKEN_CACHE_MAP");
+        mapField.setAccessible(true);
+        Object tokenCacheMap = mapField.get(null);
+        Field entriesField = tokenCacheMap.getClass().getDeclaredField("tokenCacheMap");
+        entriesField.setAccessible(true);
+        for (Object entry : ((Map<?, ?>) entriesField.get(tokenCacheMap)).values()) {
+            ((PersistentTokenCacheAccessAspect) entry).setExpiryTime(0);
         }
     }
 }

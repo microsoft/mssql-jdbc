@@ -103,8 +103,7 @@ class SQLServerMSAL4JUtils {
             isSemAcquired = sem.tryAcquire(Math.min(millisecondsRemaining, TOKEN_SEM_WAIT_DURATION_MS), TimeUnit.MILLISECONDS);
 
             String hashedSecret = getHashedSecret(new String[] {fedAuthInfo.stsurl, user, password});
-            PersistentTokenCacheAccessAspect persistentTokenCacheAccessAspect = TOKEN_CACHE_MAP.getEntry(user,
-                    hashedSecret);
+            PersistentTokenCacheAccessAspect persistentTokenCacheAccessAspect = TOKEN_CACHE_MAP.getEntry(hashedSecret);
 
             // check if account password was changed
             if (null == persistentTokenCacheAccessAspect) {
@@ -180,8 +179,7 @@ class SQLServerMSAL4JUtils {
 
             String hashedSecret = getHashedSecret(
                     new String[] {fedAuthInfo.stsurl, aadPrincipalID, aadPrincipalSecret});
-            PersistentTokenCacheAccessAspect persistentTokenCacheAccessAspect = TOKEN_CACHE_MAP.getEntry(aadPrincipalID,
-                    hashedSecret);
+            PersistentTokenCacheAccessAspect persistentTokenCacheAccessAspect = TOKEN_CACHE_MAP.getEntry(hashedSecret);
 
             // check if principal secret was changed
             if (null == persistentTokenCacheAccessAspect) {
@@ -258,8 +256,7 @@ class SQLServerMSAL4JUtils {
 
             String hashedSecret = getHashedSecret(new String[] {fedAuthInfo.stsurl, aadPrincipalID, certFile,
                     certPassword, certKey, certKeyPassword});
-            PersistentTokenCacheAccessAspect persistentTokenCacheAccessAspect = TOKEN_CACHE_MAP.getEntry(aadPrincipalID,
-                    hashedSecret);
+            PersistentTokenCacheAccessAspect persistentTokenCacheAccessAspect = TOKEN_CACHE_MAP.getEntry(hashedSecret);
 
             // check if cert was changed
             if (null == persistentTokenCacheAccessAspect) {
@@ -575,7 +572,7 @@ class SQLServerMSAL4JUtils {
     private static class TokenCacheMap {
         private ConcurrentHashMap<String, PersistentTokenCacheAccessAspect> tokenCacheMap = new ConcurrentHashMap<>();
 
-        PersistentTokenCacheAccessAspect getEntry(String value, String key) {
+        PersistentTokenCacheAccessAspect getEntry(String key) {
             PersistentTokenCacheAccessAspect persistentTokenCacheAccessAspect = tokenCacheMap.get(key);
 
             if (null != persistentTokenCacheAccessAspect) {
@@ -591,7 +588,7 @@ class SQLServerMSAL4JUtils {
                     tokenCacheMap.put(key, persistentTokenCacheAccessAspect);
 
                     if (logger.isLoggable(Level.FINER)) {
-                        logger.finer(LOGCONTEXT + ": entry expired for: " + value + " new entry will expire in: "
+                        logger.finer(LOGCONTEXT + ": cache entry expired, new entry will expire in: "
                                 + TimeUnit.MILLISECONDS.toSeconds(PersistentTokenCacheAccessAspect.TIME_TO_LIVE) + "s");
                     }
                 }
