@@ -112,11 +112,11 @@ class PerformanceLog {
         // Constructor for statement-level activities
         public Scope(Logger logger, SQLServerConnection con, int statementId, SQLServerStatement stmt, String userSql,
                 PerformanceActivity activity) {
-            this(logger, con, statementId, stmt, userSql, activity, true);
+            this(logger, con, statementId, stmt, userSql, activity, true, null);
         }
 
         private Scope(Logger logger, SQLServerConnection con, int statementId, SQLServerStatement stmt, String userSql,
-                PerformanceActivity activity, boolean allowLifecycle) {
+                PerformanceActivity activity, boolean allowLifecycle, String statementApi) {
             Registration registered = registration;
             this.enabled = !activity.isLifecycleOnly() && (logger.isLoggable(Level.FINE) || registered != null);
             this.useNanos = registered != null && registered.useNanos;
@@ -146,13 +146,12 @@ class PerformanceLog {
                                                                                                                                .enter(con,
                                                                                                                                        activity)
                                                                                                                        : null;
-            statementLifecycle = allowLifecycle && lifecycleEnabled && statementId != 0 && stmt != null
+            boolean trackStatementLifecycle = allowLifecycle && lifecycleEnabled && statementId != 0 && stmt != null
                     && activity.statementPhase() != null
                     && (activity == PerformanceActivity.STATEMENT_INVOCATION
-                            || StatementPerformanceState.current(stmt) != null)
-                                                                                ? StatementPerformanceState.enter(stmt,
-                                                                                        activity, userSql)
-                                                                                : null;
+                            || StatementPerformanceState.current(stmt) != null);
+            statementLifecycle = trackStatementLifecycle ? StatementPerformanceState.enter(stmt, activity, userSql,
+                    statementApi) : null;
             if (lifecycle != null) {
                 lifecycle.scope = this;
                 if (activity == PerformanceActivity.CONNECTION_ATTEMPT && lifecycle.root.attemptCount > 1) {
@@ -202,29 +201,27 @@ class PerformanceLog {
             }
         }
 
+        void retainStatementBatchFailure(SQLServerException exception) {
+            if (statementLifecycle != null) {
+                statementLifecycle.fail(exception, exception.getStatementErrorResourceKey());
+                statementLifecycle.root.retainedBatchFailure = statementLifecycle.failure;
+            }
+        }
+
         private void notifyLifecycle(boolean end) {
             PerformanceLogEvent event = lifecycle.event(end);
             if (end) {
                 event = endMetadata(event, lifecycle.root.attributes, "mssql.authentication.method");
             }
-            publishLifecycle(lifecycleCallback, event);
+            publishCallback(lifecycleCallback, event, 0, lifecycle.con, null, null);
         }
 
         private void notifyStatementLifecycle(boolean end) {
-            try {
-                // Expose the same callback-scoped SQL/type accessors as legacy statement publication. The
-                // callback must sanitize or discard SQL synchronously; lifecycle snapshots never retain it.
-                currentUserSql.set(userSql);
-                currentStatementType.set(deriveStatementType(stmtHandle));
-                PerformanceLogEvent event = statementLifecycle.event(end);
-                if (end) {
-                    event = endMetadata(event, statementLifecycle.root.attributes, "mssql.statement.type");
-                }
-                publishLifecycle(lifecycleCallback, event);
-            } finally {
-                currentUserSql.remove();
-                currentStatementType.remove();
+            PerformanceLogEvent event = statementLifecycle.event(end);
+            if (end) {
+                event = endMetadata(event, statementLifecycle.root.attributes, "mssql.statement.type");
             }
+            publishCallback(lifecycleCallback, event, 0, statementLifecycle.statement.connection, stmtHandle, userSql);
         }
 
         private void recordBegunRetry(Object reason) {
@@ -292,15 +289,38 @@ class PerformanceLog {
             }
         }
 
-        private void publishLifecycle(PerformanceLogCallback callback, PerformanceLogEvent event) {
-            if (callback != null) {
-                try {
+        private void publishCallback(PerformanceLogCallback callback, PerformanceLogEvent event, long duration,
+                SQLServerConnection connection, SQLServerStatement statement, String sql) {
+            String previousApplicationName = currentApplicationName.get();
+            String previousSql = currentUserSql.get();
+            StatementType previousType = currentStatementType.get();
+            try {
+                // A connection can acquire its application name after the scope opens.
+                currentApplicationName.set(connection == null ? null : connection.getApplicationName());
+                currentUserSql.set(sql);
+                currentStatementType.set(statement == null ? null : deriveStatementType(statement));
+                if (event != null) {
                     callback.publish(event);
-                } catch (Throwable e) {
-                    rethrowFatalTelemetryError(e);
-                    // Isolate each route independently; application failures must not suppress endpoint events.
-                    logCallbackFailure();
+                } else if (statementId == 0) {
+                    callback.publish(activity, connectionId, duration, exception);
+                } else {
+                    callback.publish(activity, connectionId, statementId, duration, exception);
                 }
+            } catch (Throwable e) {
+                rethrowFatalTelemetryError(e);
+                logCallbackFailure();
+            } finally {
+                restoreContext(currentApplicationName, previousApplicationName);
+                restoreContext(currentUserSql, previousSql);
+                restoreContext(currentStatementType, previousType);
+            }
+        }
+
+        private static <T> void restoreContext(ThreadLocal<T> context, T previous) {
+            if (previous == null) {
+                context.remove();
+            } else {
+                context.set(previous);
             }
         }
 
@@ -309,15 +329,6 @@ class PerformanceLog {
                 return "ConnectionID:" + connectionId + ", StatementID:" + statementId;
             }
             return "ConnectionID:" + connectionId;
-        }
-
-        /**
-         * Resolves the application name lazily, at publish time rather than at scope creation time.
-         * The CONNECTION scope is opened before the connection properties have been parsed, so the
-         * value is not available when the scope is constructed.
-         */
-        private String getApplicationName() {
-            return (con != null) ? con.getApplicationName() : null;
         }
 
         @Override
@@ -358,31 +369,11 @@ class PerformanceLog {
             Registration registered = registration;
             PerformanceLogCallback callback = registered == null ? null : registered.callback;
             if (callback != null) {
-                try {
-                    // Set the current context for the callback to access via ThreadLocal during publish
-                    // Note: we set these before calling publish, and remove them afterward to avoid leaking data across calls
-                    currentApplicationName.set(getApplicationName());
-
-                    if (stmtHandle != null) {
-                        currentUserSql.set(userSql);
-                        currentStatementType.set(deriveStatementType(stmtHandle));
-                    }
-
-                    if (statementId == 0) {
-                        callback.publish(activity, connectionId, duration, exception);
-                    } else {
-                        callback.publish(activity, connectionId, statementId, duration, exception);
-                    }
-                } catch (Throwable e) {
-                    rethrowFatalTelemetryError(e);
-                    logCallbackFailure();
-                } finally {
-                    currentApplicationName.remove();
-                    if (stmtHandle != null) {
-                        currentUserSql.remove();
-                        currentStatementType.remove();
-                    }
-                }
+                boolean includeStatementMetadata = stmtHandle != null
+                        && activity != PerformanceActivity.STATEMENT_REQUEST_BUILD
+                        && activity != PerformanceActivity.STATEMENT_FIRST_SERVER_RESPONSE;
+                publishCallback(callback, null, duration, con, includeStatementMetadata ? stmtHandle : null,
+                        includeStatementMetadata ? userSql : null);
             }
 
             if (logger != null && logger.isLoggable(Level.FINE)) {
@@ -437,15 +428,19 @@ class PerformanceLog {
         if (registration == null && !perfLoggerConnection.isLoggable(Level.FINE)) {
             return Scope.NOOP;
         }
-        return new Scope(perfLoggerConnection, con, 0, null, null, PerformanceActivity.CONNECTION, newOpen);
+        return new Scope(perfLoggerConnection, con, 0, null, null, PerformanceActivity.CONNECTION, newOpen, null);
     }
 
     static Scope createStatementInvocationScope(SQLServerStatement statement, String userSql) {
+        return createStatementInvocationScope(statement, userSql, statement.telemetryBatchApi);
+    }
+
+    static Scope createStatementInvocationScope(SQLServerStatement statement, String userSql, String statementApi) {
         if (StatementPerformanceState.current(statement) != null) {
             return Scope.NOOP;
         }
         return new Scope(perfLoggerStatement, statement.connection, statement.getStatementID(), statement, userSql,
-                PerformanceActivity.STATEMENT_INVOCATION, true);
+                PerformanceActivity.STATEMENT_INVOCATION, true, statementApi);
     }
 
     static Scope createStatementAttemptScope(SQLServerStatement statement, String userSql) {
@@ -453,7 +448,12 @@ class PerformanceLog {
             return Scope.NOOP;
         }
         return new Scope(perfLoggerStatement, statement.connection, statement.getStatementID(), statement, userSql,
-                PerformanceActivity.STATEMENT_ATTEMPT, true);
+                PerformanceActivity.STATEMENT_ATTEMPT, true, null);
+    }
+
+    static Scope createLegacyStatementExecuteScope(SQLServerStatement statement, String userSql) {
+        return new Scope(perfLoggerStatement, statement.connection, statement.getStatementID(), statement, userSql,
+                PerformanceActivity.STATEMENT_EXECUTE, false, null);
     }
 
     static void completeStatementAttempt(SQLServerStatement statement, Exception failure) {

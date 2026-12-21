@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Properties;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -320,6 +321,43 @@ class PerformanceLogLifecycleTest {
                 c.order);
         assertTrue(c.published.isEmpty());
         assertNull(PerformanceLog.getConnectionPhase(con));
+    }
+
+    @Test
+    void lifecycleApplicationNameIsResolvedAtPublishAndRestoredAfterNestedCallbacks() throws Exception {
+        SQLServerConnection outer = new SQLServerConnection("outer");
+        SQLServerConnection inner = new SQLServerConnection("inner");
+        inner.activeConnectionProperties = new Properties();
+        inner.activeConnectionProperties.setProperty("applicationName", "inner-app");
+        List<String> names = new ArrayList<>();
+        Collector c = new Collector() {
+            @Override
+            public void publish(PerformanceLogEvent event) throws Exception {
+                names.add(getCurrentApplicationName());
+                if (event.getActivity() == PerformanceActivity.DNS && event.getType() == Type.START) {
+                    try (PerformanceLog.Scope nested = PerformanceLog.createConnectionOpenScope(inner, true)) {
+                        // The nested lifecycle and legacy callbacks should not overwrite the outer context.
+                    }
+                    names.add(getCurrentApplicationName());
+                }
+            }
+
+            @Override
+            public void publish(PerformanceActivity activity, int connectionId, long duration, Exception exception) {
+                names.add(getCurrentApplicationName());
+            }
+        };
+        PerformanceLog.registerCallback(c);
+        try (PerformanceLog.Scope root = PerformanceLog.createConnectionOpenScope(outer, true)) {
+            outer.activeConnectionProperties = new Properties();
+            outer.activeConnectionProperties.setProperty("applicationName", "outer-app");
+            try (PerformanceLog.Scope dns = PerformanceLog.createConnectionScope(outer, PerformanceActivity.DNS)) {
+                assertNull(c.getCurrentApplicationName());
+            }
+        }
+        assertEquals(Arrays.asList(null, "outer-app", "inner-app", "inner-app", "inner-app", "outer-app", "outer-app",
+                "outer-app", "outer-app"), names);
+        assertNull(c.getCurrentApplicationName());
     }
 
     @Test

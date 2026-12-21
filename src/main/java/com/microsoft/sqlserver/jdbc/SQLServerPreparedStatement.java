@@ -799,7 +799,7 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
         }
         checkClosed();
         connection.unprepareUnreferencedPreparedStatementHandles(false);
-        executeStatement(new PrepStmtExecCmd(this, EXECUTE_UPDATE));
+        executeStatement(new PrepStmtExecCmd(this, EXECUTE_UPDATE), "execute_large_update");
         if (loggerExternal.isLoggable(Level.FINER)) {
             loggerExternal.exiting(getClassNameLogging(), "executeLargeUpdate", updateCount);
         }
@@ -3134,6 +3134,7 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
                 }
             } catch (SQLException e) {
                 // throw a BatchUpdateException with the given error message, and return null for the updateCounts.
+                StatementPerformanceState.recordBatchExceptionSource(this, e);
                 throw new BatchUpdateException(e.getMessage(), null, 0, null);
             } catch (IllegalArgumentException e) {
                 // If we fail with IllegalArgumentException, fall back to the original batch insert logic.
@@ -3175,6 +3176,7 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
 
                 // Transform the SQLException into a BatchUpdateException with the update counts.
                 if (null != batchCommand.batchException) {
+                    StatementPerformanceState.recordBatchExceptionSource(this, batchCommand.batchException);
                     throw new BatchUpdateException(batchCommand.batchException.getMessage(),
                             batchCommand.batchException.getSQLState(), batchCommand.batchException.getErrorCode(),
                             updateCounts);
@@ -3344,6 +3346,7 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
                 }
             } catch (SQLException e) {
                 // throw a BatchUpdateException with the given error message, and return null for the updateCounts.
+                StatementPerformanceState.recordBatchExceptionSource(this, e);
                 throw new BatchUpdateException(e.getMessage(), null, 0, null);
             } catch (IllegalArgumentException e) {
                 // If we fail with IllegalArgumentException, fall back to the original batch insert logic.
@@ -3385,6 +3388,7 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
 
                 // Transform the SQLException into a BatchUpdateException with the update counts.
                 if (null != batchCommand.batchException) {
+                    StatementPerformanceState.recordBatchExceptionSource(this, batchCommand.batchException);
                     DriverJDBCVersion.throwBatchUpdateException(batchCommand.batchException, updateCounts);
                 }
             }
@@ -3924,9 +3928,8 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
 
         TDSWriter tdsWriter = null;
         
-        // A server call belongs to one actual attempt, not to the entire retried batch.
-        PerformanceLog.Scope executeScope = null;
-        try {
+        // Keep the legacy sample around the entire batch, including request construction and retries.
+        try (PerformanceLog.Scope executeScope = PerformanceLog.createLegacyStatementExecuteScope(this, userSQL)) {
             try {
                 while (numBatchesExecuted < numBatches) {
                     // Fill in the parameter values for this batch
@@ -3987,6 +3990,7 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
                     boolean needsPrepare = true;
                     // Retry execution if existing handle could not be re-used.
                     for (int attempt = 1; attempt <= 2; ++attempt) {
+                        PerformanceLog.Scope serverCall = null;
                         try {
 
                             // If the command was interrupted, that means the TDS.PKT_CANCEL_REQ was sent to the server.
@@ -4048,11 +4052,8 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
                                 // End request build time tracking
                                 endCreationToFirstPacketTracking();
 
-                                if (executeScope != null) {
-                                    executeScope.close();
-                                }
-                                executeScope = PerformanceLog.createScope(PerformanceLog.perfLoggerStatement,
-                                        connection, getStatementID(), this, userSQL, PerformanceActivity.STATEMENT_EXECUTE);
+                                serverCall = PerformanceLog.createScope(PerformanceLog.perfLoggerStatement, connection,
+                                        getStatementID(), this, userSQL, PerformanceActivity.STATEMENT_SERVER_CALL);
 
                                 // Track server roundtrip time
                                 startFirstPacketToFirstResponseTracking();
@@ -4092,6 +4093,11 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
                                             buildExecParams(tdsWriter);
                                             sendParamsByRPC(tdsWriter, batchParam);
 
+                                            serverCall.close();
+                                            serverCall = PerformanceLog.createScope(PerformanceLog.perfLoggerStatement,
+                                                    connection, getStatementID(), this, userSQL,
+                                                    PerformanceActivity.STATEMENT_SERVER_CALL);
+
                                             // Track server roundtrip time for sp_execute
                                             startFirstPacketToFirstResponseTracking();
                                             try {
@@ -4118,7 +4124,7 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
                                                     false);
                                         }
                                     } catch (SQLServerException e) {
-                                        executeScope.setException(e);
+                                        serverCall.setException(e);
                                         // If the failure was severe enough to close the connection or roll back a
                                         // manual transaction, then propagate the error up as a SQLServerException
                                         // now, rather than continue with the batch.
@@ -4127,8 +4133,8 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
 
                                         // Retry if invalid handle exception.
                                         if (retryBasedOnFailedReuseOfCachedHandle(e, attempt, needsPrepare, true)) {
-                                            executeScope.close();
-                                            executeScope = null;
+                                            serverCall.close();
+                                            serverCall = null;
                                             PerformanceLog.retryStatementAttempt(this, e, "invalid_handle_retry", userSQL);
                                             startCreationToFirstPacketTracking();
                                             // reset number of batches prepare
@@ -4140,8 +4146,10 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
                                         // Otherwise, the connection is OK and the transaction is still intact,
                                         // so just record the failure for the particular batch item.
                                         updateCount = Statement.EXECUTE_FAILED;
-                                        if (null == batchCommand.batchException)
+                                        if (null == batchCommand.batchException) {
                                             batchCommand.batchException = e;
+                                            serverCall.retainStatementBatchFailure(e);
+                                        }
 
                                         String sqlState = batchCommand.batchException.getSQLState();
                                         if (null != sqlState
@@ -4169,8 +4177,8 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
                             }
                         } catch (SQLException e) {
                             recordRequestBuildFailure(e);
-                            if (executeScope != null) {
-                                executeScope.setException(e);
+                            if (serverCall != null) {
+                                serverCall.setException(e);
                             }
                             if (connection.isAEv2() && (e.getErrorCode() == SQLServerException.INVAID_ENCLAVE_SESSION_HANDLE_ERROR)) {
                                 //If the exception received is as below then just invalidate the cache 
@@ -4181,9 +4189,8 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
                             if (retryBasedOnFailedReuseOfCachedHandle(e, attempt, needsPrepare, true)
                                     && connection.isStatementPoolingEnabled()) {
                                 // Reset number of batches prepared.
-                                if (executeScope != null) {
-                                    executeScope.close();
-                                    executeScope = null;
+                                if (serverCall != null) {
+                                    serverCall.close();
                                 }
                                 endCreationToFirstPacketTracking();
                                 PerformanceLog.retryStatementAttempt(this, e, "invalid_handle_retry", userSQL);
@@ -4198,19 +4205,17 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
                             } else {
                                 throw e;
                             }
+                        } finally {
+                            if (serverCall != null) {
+                                serverCall.close();
+                            }
                         }
                         break;
                     }
                 }
             } catch (SQLServerException e) {
-                if (executeScope != null) {
-                    executeScope.setException(e);
-                }
+                executeScope.setException(e);
                 throw e;
-            }
-        } finally {
-            if (executeScope != null) {
-                executeScope.close();
             }
         }
     }
@@ -4325,6 +4330,7 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
 
                             if (null == batchCommand.batchException) {
                                 batchCommand.batchException = e;
+                                executeScope.retainStatementBatchFailure(e);
                             }
                         }
                         if (resultIndex < numBatches)
