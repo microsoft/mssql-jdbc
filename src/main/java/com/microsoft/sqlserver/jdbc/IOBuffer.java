@@ -5015,9 +5015,6 @@ final class TDSWriter {
             writeLong(PLPInputStream.PLP_NULL);
         } else {
             writeVMaxHeader(nValueLen, false, /* collation = */ null);
-        }
-
-        if (!bValueNull) {
             if (nValueLen > 0) {
                 writeInt(nValueLen);
                 writeString(sValue);
