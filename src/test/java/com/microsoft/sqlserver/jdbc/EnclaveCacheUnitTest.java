@@ -39,6 +39,7 @@ import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedConstruction;
@@ -371,8 +372,9 @@ public class EnclaveCacheUnitTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"test.vault.azure.net", "user@test.vault.azure.net:8443"})
-    void metadataCacheMissUsesValidatedVaultHost(String authority) throws Exception {
+    @CsvSource({"test.vault.azure.net,https://test.vault.azure.net",
+            "user@test.vault.azure.net:8443,https://test.vault.azure.net:8443"})
+    void metadataCacheMissUsesValidatedVaultHostAndPort(String authority, String expectedVaultUrl) throws Exception {
         TokenCredential credential = mock(TokenCredential.class);
         SQLServerColumnEncryptionAzureKeyVaultProvider provider = new SQLServerColumnEncryptionAzureKeyVaultProvider(
                 credential);
@@ -388,7 +390,7 @@ public class EnclaveCacheUnitTest {
             assertEquals(MessageFormat.format(SQLServerException.getErrString("R_AKVKeyNotFound"), "version"),
                     error.getMessage());
             assertEquals(1, builders.constructed().size());
-            verify(builders.constructed().get(0)).vaultUrl("https://test.vault.azure.net");
+            verify(builders.constructed().get(0)).vaultUrl(expectedVaultUrl);
             verify(keyClient).getKey("cmk", "version");
         }
     }

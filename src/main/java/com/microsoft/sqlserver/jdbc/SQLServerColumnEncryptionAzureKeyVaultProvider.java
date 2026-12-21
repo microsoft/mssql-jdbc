@@ -622,7 +622,7 @@ public class SQLServerColumnEncryptionAzureKeyVaultProvider extends SQLServerCol
      *
      * @param masterKeyPath
      *        Azure Key Vault key URL to validate.
-     * @return The validated URI host.
+     * @return The validated URI host and port, if specified.
      * @throws SQLServerException
      *         if the path is empty, malformed, or does not match a trusted endpoint.
      */
@@ -647,7 +647,8 @@ public class SQLServerColumnEncryptionAzureKeyVaultProvider extends SQLServerCol
                     // Match complete DNS labels rather than arbitrary hostname suffixes.
                     String suffix = trustedEndpoint.startsWith(".") ? trustedEndpoint : "." + trustedEndpoint;
                     if (null != host && (host.equals(trustedEndpoint) || host.endsWith(suffix))) {
-                        return parsedUri.getHost();
+                        int port = parsedUri.getPort();
+                        return -1 == port ? parsedUri.getHost() : parsedUri.getHost() + ":" + port;
                     }
                 }
             } catch (URISyntaxException e) {
