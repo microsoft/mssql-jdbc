@@ -5,12 +5,18 @@
 
 package com.microsoft.sqlserver.jdbc;
 
+import java.io.File;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.nio.file.Paths;
 import java.security.PrivilegedActionException;
 import java.security.PrivilegedExceptionAction;
+import java.security.Security;
 import java.text.MessageFormat;
 import java.util.Arrays;
+import java.util.function.IntFunction;
 import java.util.logging.Level;
 
 import org.ietf.jgss.ChannelBinding;
@@ -114,13 +120,6 @@ final class KerbAuthentication extends SSPIAuthentication {
                         if (useDefaultJaas) {
                             lc = new LoginContext(configName, null, callback, new JaasConfiguration(null));
                         } else {
-                            // CVE mitigation: refuse to consult the JVM-wide JAAS Configuration when
-                            // java.security.auth.login.config points at anything that is not a local file.
-                            // A remote jaas.conf (http/https/ldap/jar/rmi/...) can declare arbitrary
-                            // LoginModules (e.g. JndiLoginModule) and trigger JNDI/LDAP lookups during
-                            // lc.login(), leading to RCE. Local filesystem paths and file: URIs
-                            // (including NFS/SMB mounts and UNC paths) continue to work; the
-                            // useDefaultJaasConfig=false semantics are otherwise preserved.
                             assertSafeJaasLoginConfigProperty();
                             lc = new LoginContext(configName, callback);
                         }
@@ -203,94 +202,109 @@ final class KerbAuthentication extends SSPIAuthentication {
         }
     }
 
-    /**
-     * Rejects values of the {@code java.security.auth.login.config} system property that do not
-     * resolve to a local filesystem file. Prevents RCE via attacker-controlled JAAS configuration
-     * (e.g. a remote jaas.conf declaring JndiLoginModule, fetched through http/https/ldap/jar/rmi
-     * or any custom URLStreamHandler).
-     *
-     * <p>Allow-list: unset/empty values, anything parseable as a local {@link java.nio.file.Path}
-     * (including Windows drive-letter paths and UNC paths), and {@code file:} URIs that resolve
-     * to a {@code Path}. Everything else is rejected.
-     */
     private static void assertSafeJaasLoginConfigProperty() throws SQLServerException {
-        String value;
         try {
-            value = System.getProperty("java.security.auth.login.config");
+            boolean allowSystemSource = "true".equalsIgnoreCase(Security.getProperty("policy.allowSystemProperty"));
+            String source = System.getProperty("java.security.auth.login.config");
+            assertSafeJaasLoginConfigSources(source, allowSystemSource,
+                    index -> Security.getProperty("login.config.url." + index));
         } catch (SecurityException se) {
-            // SecurityManager denies reading the property; the JVM will still resolve it for JAAS,
-            // but we cannot vet it here. Fail closed.
-            throw new SQLServerException(
-                       SQLServerException.getErrString("R_unsafeJaasLoginConfigProperty"), null,
-                       SQLServerException.DRIVER_ERROR_UNSUPPORTED_CONFIG, se);
-        }
-        if (null == value || value.isEmpty()) {
-            return;
-        }
-
-        // The '=' prefix is special JAAS syntax: it forces the JVM to use ONLY this URL
-        // as the config source. Strip it before validation so the underlying value is checked.
-        if (value.startsWith("=")) {
-            value = value.substring(1);
-            if (value.isEmpty()) {
-                return;
-            }
-        }
-
-        // If the value parses as a URI with a scheme of more than one character, the only
-        // scheme we accept is file:. Single-letter schemes (e.g. URI parses "C:/foo" with
-        // scheme "C") are Windows drive letters and fall through to the Path check below.
-        String detectedRemoteScheme = null;
-        try {
-            java.net.URI uri = new java.net.URI(value);
-            String scheme = uri.getScheme();
-            if (null != scheme && scheme.length() > 1) {
-                if (!"file".equalsIgnoreCase(scheme)) {
-                    failUnsafeJaasLoginConfig(scheme);
-                }
-                // file: URI — must resolve to a usable Path.
-                java.nio.file.Paths.get(uri);
-                return;
-            }
-        } catch (java.net.URISyntaxException e) {
-            // URI parsing failed. As defense-in-depth, check if the value starts with a known
-            // remote scheme prefix. This catches malformed URLs (e.g., with spaces) that bypass
-            // URI parsing but could still be fetched by java.net.URL (which JAAS ConfigFile uses).
-            String[] remoteSchemes = {"http://", "https://", "ldap://", "ldaps://", "ftp://", "ftps://",
-                    "jar:", "rmi://", "nis://"};
-            for (String scheme : remoteSchemes) {
-                if (value.toLowerCase().startsWith(scheme)) {
-                    detectedRemoteScheme = scheme;
-                    break;
-                }
-            }
-            if (null != detectedRemoteScheme) {
-                failUnsafeJaasLoginConfig(detectedRemoteScheme);
-            }
-            // Otherwise, not a URI (e.g. "C:\foo\jaas.conf" with backslashes). Fall through to Path check.
-        } catch (IllegalArgumentException e) {
-            // file: URI that Paths.get cannot resolve (e.g. opaque or unsupported authority).
-            // Also covers InvalidPathException which is a subclass of IllegalArgumentException.
-            failUnsafeJaasLoginConfig(value);
-        }
-
-        // No URI scheme (or unparseable as URI) => must resolve as a local filesystem path.
-        try {
-            java.nio.file.Paths.get(value);
-        } catch (java.nio.file.InvalidPathException e) {
-            failUnsafeJaasLoginConfig(value);
+            throw unsafeJaasLoginConfig("JAAS configuration properties", se);
         }
     }
 
-    private static void failUnsafeJaasLoginConfig(String detail) throws SQLServerException {
-        if (authLogger.isLoggable(Level.SEVERE)) {
-            authLogger.severe(
-                    "Refusing Kerberos login: java.security.auth.login.config must be a local file "
-                            + "path or file: URI. Rejected: '" + detail + "'.");
+    static void assertSafeJaasLoginConfigSources(String source, boolean allowSystemSource,
+            IntFunction<String> additionalSource) throws SQLServerException {
+        if (null != source && !source.isEmpty()) {
+            boolean override = source.startsWith("=");
+            String location = override ? source.substring(1) : source;
+            if (!location.isEmpty()) {
+                assertSafeJaasLoginConfigSource(location, "java.security.auth.login.config", false);
+            }
+            if (override && allowSystemSource && !location.isEmpty()) {
+                return;
+            }
         }
-        throw new SQLServerException(
+        for (int i = 1; ; i++) {
+            String location = additionalSource.apply(i);
+            if (null == location) {
+                return;
+            }
+            assertSafeJaasLoginConfigSource(location, "login.config.url." + i, true);
+        }
+    }
+
+    private static void assertSafeJaasLoginConfigSource(String location, String property, boolean requireFileUri)
+            throws SQLServerException {
+        try {
+            String path = expandJaasLocation(location, property);
+            if (requireFileUri) {
+                path = path.replace(File.separatorChar, '/');
+            }
+            String candidate = path.trim();
+            if (candidate.isEmpty()) {
+                throw unsafeJaasLoginConfig(property, null);
+            }
+            if (candidate.regionMatches(true, 0, "file:", 0, 5)) {
+                Paths.get(new URI(candidate));
+                return;
+            }
+            // A path parser alone accepts colon-prefixed names that can be read as a scheme.
+            int colon = candidate.indexOf(':');
+            int slash = candidate.indexOf('/');
+            char first = candidate.charAt(0);
+            boolean drive = colon == 1 && ((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z'));
+            if (requireFileUri || (colon >= 0 && (slash < 0 || colon < slash) && !drive)) {
+                throw unsafeJaasLoginConfig(property, null);
+            }
+            Paths.get(path);
+        } catch (URISyntaxException | IllegalArgumentException e) {
+            // The parser exceptions include the configured value.
+            throw unsafeJaasLoginConfig(property, null);
+        }
+    }
+
+    private static String expandJaasLocation(String value, String property) throws SQLServerException {
+        int start = value.indexOf("${");
+        if (start < 0) {
+            return value;
+        }
+        StringBuilder expanded = new StringBuilder(value.length());
+        int offset = 0;
+        while (start >= 0) {
+            expanded.append(value, offset, start);
+            if (value.startsWith("${{", start)) {
+                int literalEnd = value.indexOf("}}", start + 3);
+                if (literalEnd < 0) {
+                    return expanded.append(value, start, value.length()).toString();
+                }
+                offset = literalEnd + 2;
+                expanded.append(value, start, offset);
+            } else {
+                int end = value.indexOf('}', start + 2);
+                if (end < 0) {
+                    return expanded.append(value, start, value.length()).toString();
+                }
+                String key = value.substring(start + 2, end);
+                String replacement = "/".equals(key) ? File.separator : System.getProperty(key);
+                if (null == replacement) {
+                    throw unsafeJaasLoginConfig(property, null);
+                }
+                expanded.append(replacement);
+                offset = end + 1;
+            }
+            start = value.indexOf("${", offset);
+        }
+        return expanded.append(value, offset, value.length()).toString();
+    }
+
+    private static SQLServerException unsafeJaasLoginConfig(String property, SecurityException cause) {
+        if (authLogger.isLoggable(Level.SEVERE)) {
+            authLogger.severe("Cannot use JAAS configuration source from " + property + ".");
+        }
+        return new SQLServerException(
                 SQLServerException.getErrString("R_unsafeJaasLoginConfigProperty"), null,
-                SQLServerException.DRIVER_ERROR_UNSUPPORTED_CONFIG, null);
+                SQLServerException.DRIVER_ERROR_UNSUPPORTED_CONFIG, cause);
     }
 
     // We have to do a privileged action to create the credential of the user in the current context
