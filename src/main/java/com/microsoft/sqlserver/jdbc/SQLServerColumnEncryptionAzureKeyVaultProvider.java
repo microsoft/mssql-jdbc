@@ -636,7 +636,8 @@ public class SQLServerColumnEncryptionAzureKeyVaultProvider extends SQLServerCol
                 String[] segments = null == parsedUri.getRawPath() ? new String[0]
                                                                    : parsedUri.getRawPath().split("/", -1);
                 boolean validKeyPath = (3 == segments.length || 4 == segments.length) && "keys".equals(segments[1])
-                        && !segments[2].isEmpty() && (3 == segments.length || !segments[3].isEmpty());
+                        && !segments[2].isEmpty() && (3 == segments.length || !segments[3].isEmpty())
+                        && null == parsedUri.getRawQuery() && null == parsedUri.getRawFragment();
 
                 // A valid URI.
                 // Check if it is pointing to a trusted endpoint.
