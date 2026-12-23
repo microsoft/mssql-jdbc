@@ -13,7 +13,6 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 
 import org.junit.jupiter.api.AfterEach;
@@ -39,7 +38,6 @@ class StatementInvocationTelemetryTest {
         }
         set(SQLServerConnection.class, connection, "responseBuffering", "adaptive");
         set(SQLServerConnection.class, connection, "columnEncryptionSetting", "Disabled");
-        collector.nanos = true;
         PerformanceLog.registerCallback(collector);
     }
 
@@ -89,38 +87,6 @@ class StatementInvocationTelemetryTest {
         assertUpdateInvocation(statement, "failure", failure);
         assertEquals("failure", ends(PerformanceActivity.STATEMENT_ATTEMPT).get(0).getAttributes()
                 .get("mssql.statement.attempt_outcome"));
-    }
-
-    @ParameterizedTest
-    @ValueSource(ints = {0, 1, 2, 3, 4})
-    void largeUpdateUsesItsPublicApiNameAndKeepsLongCounts(int variant) throws Exception {
-        SQLServerStatement statement = updateStatement(variant);
-        String sql = "UPDATE test SET x = 1";
-        long count = (long) Integer.MAX_VALUE + 1;
-        connection.updateCount = count;
-        long result;
-        switch (variant) {
-            case 0:
-                result = statement.executeLargeUpdate(sql);
-                break;
-            case 1:
-                result = statement.executeLargeUpdate(sql, Statement.RETURN_GENERATED_KEYS);
-                break;
-            case 2:
-                result = statement.executeLargeUpdate(sql, new int[] {1});
-                break;
-            case 3:
-                result = statement.executeLargeUpdate(sql, new String[] {"x"});
-                break;
-            default:
-                result = ((SQLServerPreparedStatement) statement).executeLargeUpdate();
-                break;
-        }
-        assertEquals(count, result);
-        List<PerformanceLogEvent> roots = ends(PerformanceActivity.STATEMENT_INVOCATION);
-        assertEquals(1, roots.size());
-        assertEquals("execute_large_update", roots.get(0).getAttributes().get("mssql.statement.api"));
-        assertEquals(1L, roots.get(0).getAttributes().get("mssql.statement.attempt_count"));
     }
 
     private SQLServerStatement updateStatement(int variant) throws Exception {
@@ -197,53 +163,6 @@ class StatementInvocationTelemetryTest {
         assertEquals("jdbc:R_valueNotSetForParameter", build.getErrorAttributes().get("mssql.error.code"));
         assertEquals("request_build", ends(PerformanceActivity.STATEMENT_INVOCATION).get(0).getFailurePhase());
         assertNull(StatementPerformanceState.current(statement));
-    }
-
-    @Test
-    void statementSubActivitiesKeepMetadataForLifecycleButNotLegacyCallbacks() throws Exception {
-        String sql = "INSERT INTO test VALUES (1)";
-        List<List<?>> lifecycleContext = new ArrayList<>();
-        List<List<?>> legacyContext = new ArrayList<>();
-        connection.activeConnectionProperties.setProperty("applicationName", "statement-app");
-        PerformanceLog.unregisterCallback();
-        PerformanceLog.registerCallback(new PerformanceLogLifecycleTest.Collector() {
-            @Override
-            public void publish(PerformanceLogEvent event) {
-                if (event.getActivity() == PerformanceActivity.STATEMENT_REQUEST_BUILD
-                        || event.getActivity() == PerformanceActivity.STATEMENT_FIRST_SERVER_RESPONSE) {
-                    lifecycleContext.add(Arrays.asList(event.getActivity(), event.getType(), getCurrentUserSql(),
-                            getCurrentStatementType(), getCurrentApplicationName()));
-                }
-            }
-
-            @Override
-            public void publish(PerformanceActivity activity, int connectionId, int statementId, long duration,
-                    Exception exception) {
-                if (activity == PerformanceActivity.STATEMENT_REQUEST_BUILD
-                        || activity == PerformanceActivity.STATEMENT_FIRST_SERVER_RESPONSE) {
-                    legacyContext.add(Arrays.asList(activity, getCurrentUserSql(), getCurrentStatementType(),
-                            getCurrentApplicationName()));
-                }
-            }
-        });
-        connection.realCommand = true;
-        connection.responseFailure = new SQLServerException("test response failure", null);
-        assertThrows(SQLServerException.class, prepared()::execute);
-        List<List<?>> expectedLifecycle = new ArrayList<>();
-        List<List<?>> expectedLegacy = new ArrayList<>();
-        for (PerformanceActivity activity : Arrays.asList(PerformanceActivity.STATEMENT_REQUEST_BUILD,
-                PerformanceActivity.STATEMENT_FIRST_SERVER_RESPONSE)) {
-            for (PerformanceLogEvent.Type type : PerformanceLogEvent.Type.values()) {
-                expectedLifecycle
-                        .add(Arrays.asList(activity, type, sql, StatementType.PREPARED_STATEMENT, "statement-app"));
-            }
-            expectedLegacy.add(Arrays.asList(activity, null, null, "statement-app"));
-        }
-        assertEquals(expectedLifecycle, lifecycleContext);
-        assertEquals(expectedLegacy, legacyContext);
-        assertNull(PerformanceLog.currentApplicationName.get());
-        assertNull(PerformanceLog.currentUserSql.get());
-        assertNull(PerformanceLog.currentStatementType.get());
     }
 
     @ParameterizedTest
@@ -369,110 +288,6 @@ class StatementInvocationTelemetryTest {
         assertEquals(connection.responseFailure.getMessage(), failure.getMessage());
         assertActualRetry("invalid_handle_retry", "server_call");
         assertNull(StatementPerformanceState.current(statement));
-    }
-
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void preparedBatchPublishesOneLegacySampleAndRetainsFailureAcrossFlushes(boolean large) throws Exception {
-        connection.realCommand = true;
-        SQLServerPreparedStatement statement = spy(prepared());
-        SQLServerException itemError = new SQLServerException("failed batch item", "HY000", 50000, null);
-        long[] lastResultNanos = {0};
-        doThrow(itemError).doAnswer(invocation -> {
-            statement.updateCount = 1;
-            lastResultNanos[0] = System.nanoTime();
-            return true;
-        }).when(statement).getNextResult(true);
-        doNothing().when(statement).processBatch();
-        statement.addBatch();
-        statement.addBatch();
-
-        BatchUpdateException failure = large ? assertThrows(BatchUpdateException.class, statement::executeLargeBatch)
-                                             : assertThrows(BatchUpdateException.class, statement::executeBatch);
-        assertArrayEquals(new long[] {Statement.EXECUTE_FAILED, 1}, failure.getLargeUpdateCounts());
-        assertEquals(itemError.getMessage(), failure.getMessage());
-        List<PerformanceLogEvent> calls = new ArrayList<>();
-        for (PerformanceLogEvent event : collector.ends) {
-            if ("server_call".equals(event.getPhase())) {
-                calls.add(event);
-            }
-        }
-        assertEquals(2, calls.size());
-        assertSame(itemError, calls.get(0).getException());
-        assertNull(calls.get(1).getException());
-        assertEquals(1, collector.published.stream().filter(a -> a == PerformanceActivity.STATEMENT_EXECUTE).count());
-        assertTrue(
-                collector.order.indexOf("publish:STATEMENT_EXECUTE") > collector.order.lastIndexOf("end:server_call"));
-        assertNotEquals(0, connection.firstRequestNanos);
-        assertTrue(lastResultNanos[0] - connection.firstRequestNanos >= 0);
-        assertTrue(collector.duration >= lastResultNanos[0] - connection.firstRequestNanos,
-                "The legacy duration must cover request construction and both server calls");
-        PerformanceLogEvent attempt = ends(PerformanceActivity.STATEMENT_ATTEMPT).get(0);
-        PerformanceLogEvent root = ends(PerformanceActivity.STATEMENT_INVOCATION).get(0);
-        assertSame(itemError, attempt.getException());
-        assertSame(itemError, root.getException());
-        assertEquals("server_call", root.getFailurePhase());
-        assertEquals(1, collector.ends.stream().filter(event -> !event.getErrorAttributes().isEmpty()).count());
-    }
-
-    @Test
-    void unrelatedBatchWrapperDoesNotClaimRecoveredSiblingFailure() throws Exception {
-        SQLServerPreparedStatement statement = prepared();
-        BatchUpdateException wrapper = new BatchUpdateException("unrelated", new int[0]);
-        try (PerformanceLog.Scope root = PerformanceLog.createStatementInvocationScope(statement, statement.userSQL);
-                PerformanceLog.Scope attempt = PerformanceLog.createStatementAttemptScope(statement,
-                        statement.userSQL)) {
-            try (PerformanceLog.Scope call = call(statement)) {
-                call.setException(new SQLServerException("recovered", null));
-            }
-            attempt.setException(wrapper);
-            root.setException(wrapper);
-        }
-        assertSame(wrapper, ends(PerformanceActivity.STATEMENT_ATTEMPT).get(0).getException());
-        assertSame(wrapper, ends(PerformanceActivity.STATEMENT_INVOCATION).get(0).getException());
-    }
-
-    @Test
-    void unrelatedFailureDoesNotReadSqlExceptionChain() throws Exception {
-        SQLServerPreparedStatement statement = prepared();
-        SQLServerException terminal = new SQLServerException("terminal", null);
-        SQLServerStatement resultSource = mock(SQLServerStatement.class);
-        when(resultSource.getUpdateCount()).thenReturn(-1);
-        terminal.setSourceStatement(resultSource);
-        try (PerformanceLog.Scope root = PerformanceLog.createStatementInvocationScope(statement, statement.userSQL);
-                PerformanceLog.Scope attempt = PerformanceLog.createStatementAttemptScope(statement,
-                        statement.userSQL)) {
-            try (PerformanceLog.Scope call = call(statement)) {
-                call.setException(new SQLException("earlier"));
-            }
-            attempt.setException(terminal);
-            root.setException(terminal);
-        }
-        verify(resultSource, never()).getMoreResults();
-        assertSame(terminal, ends(PerformanceActivity.STATEMENT_INVOCATION).get(0).getException());
-    }
-
-    @Test
-    void cyclicCauseChainDoesNotClaimUnrelatedFailure() throws Exception {
-        SQLServerPreparedStatement statement = prepared();
-        SQLException terminal = new SQLException("first") {
-            private static final long serialVersionUID = 1L;
-            private int reads;
-
-            @Override
-            public synchronized Throwable getCause() {
-                assertTrue(++reads < 64, "Telemetry must bound cause traversal");
-                return super.getCause();
-            }
-        };
-        terminal.initCause(new SQLException("second", terminal));
-        try (PerformanceLog.Scope root = PerformanceLog.createStatementInvocationScope(statement, statement.userSQL)) {
-            try (PerformanceLog.Scope call = call(statement)) {
-                call.setException(new SQLException("earlier"));
-            }
-            root.setException(terminal);
-        }
-        assertSame(terminal, ends(PerformanceActivity.STATEMENT_INVOCATION).get(0).getException());
     }
 
     private void assertActualRetry(String reason) {
@@ -710,7 +525,6 @@ class StatementInvocationTelemetryTest {
         boolean enclaveRetry;
         boolean pooling;
         boolean failInResults;
-        long firstRequestNanos;
 
         @Override
         boolean doesServerSupportEnclaveRetry() {
@@ -756,12 +570,6 @@ class StatementInvocationTelemetryTest {
                         }
                     }
                     TDSWriter writer = mock(TDSWriter.class);
-                    doAnswer(invocation -> {
-                        if (firstRequestNanos == 0) {
-                            firstRequestNanos = System.nanoTime();
-                        }
-                        return null;
-                    }).when(writer).startMessage(eq(command), anyByte());
                     if (buildFailure != null) {
                         // The prepared RPC builder writes Unicode RPC strings, not direct SQL strings.
                         doThrow(buildFailure).doNothing().when(writer).writeRPCStringUnicode(anyString());

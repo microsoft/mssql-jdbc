@@ -4,7 +4,6 @@
  */
 package com.microsoft.sqlserver.jdbc;
 
-import java.sql.BatchUpdateException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -16,7 +15,6 @@ import java.util.Map;
 final class StatementPerformanceState {
     private static final ThreadLocal<List<Node>> ACTIVE = new ThreadLocal<>();
     private static final int MAX_DIAGNOSTIC_EVENTS = 64;
-    private static final int MAX_CAUSE_DEPTH = 16;
 
     private StatementPerformanceState() {}
 
@@ -41,9 +39,9 @@ final class StatementPerformanceState {
         return null;
     }
 
-    static Node enter(SQLServerStatement statement, PerformanceActivity activity, String userSql, String statementApi) {
+    static Node enter(SQLServerStatement statement, PerformanceActivity activity, String userSql) {
             Node parent = activity == PerformanceActivity.STATEMENT_INVOCATION ? null : current(statement);
-        Node node = new Node(statement, activity, parent, userSql, statementApi);
+            Node node = new Node(statement, activity, parent, userSql);
         for (Node ancestor = parent; ancestor != null; ancestor = ancestor.parent) {
             ancestor.pending = null;
         }
@@ -54,30 +52,6 @@ final class StatementPerformanceState {
         }
         nodes.add(node);
         return node;
-    }
-
-    static void recordBatchExceptionSource(SQLServerStatement statement, Exception source) {
-        Node node = current(statement);
-        if (node != null) {
-            Node root = node.root;
-            // Only reuse provenance for the exception the driver actually selected for the public wrapper.
-            if (root.retainedBatchFailure != null && containsCause(source, root.retainedBatchFailure.exception)) {
-                root.batchWrapperFailure = root.retainedBatchFailure;
-            } else {
-                root.batchWrapperFailure = root.pending != null
-                        && containsCause(source, root.pending.exception) ? root.pending : null;
-            }
-        }
-    }
-
-    private static boolean containsCause(Throwable terminal, Throwable expected) {
-        // SQLException.getNextException() can fetch more JDBC results; only inspect the bounded cause chain.
-        for (int depth = 0; terminal != null && depth < MAX_CAUSE_DEPTH; depth++, terminal = terminal.getCause()) {
-            if (terminal == expected) {
-                return true;
-            }
-        }
-        return false;
     }
 
     static void exit(Node node) {
@@ -139,16 +113,13 @@ final class StatementPerformanceState {
         final Map<String, Object> attributes = new LinkedHashMap<>();
         Failure pending;
         Failure failure;
-        Failure retainedBatchFailure;
-        Failure batchWrapperFailure;
         long attemptCount;
         long retryCount;
         String nextAttemptReason = "initial";
         List<Map<String, Object>> diagnosticEvents;
         PerformanceLog.Scope scope;
 
-        Node(SQLServerStatement statement, PerformanceActivity activity, Node parent, String userSql,
-                String statementApi) {
+        Node(SQLServerStatement statement, PerformanceActivity activity, Node parent, String userSql) {
             this.statement = statement;
             this.activity = activity;
             this.parent = parent;
@@ -165,8 +136,8 @@ final class StatementPerformanceState {
                 attributes.put("mssql.statement.type", statement instanceof SQLServerCallableStatement
                         ? "callable_statement" : statement instanceof SQLServerPreparedStatement
                                 ? "prepared_statement" : "statement");
-                attributes.put("mssql.statement.api",
-                        statementApi != null ? statementApi : api(statement.executeMethod));
+                attributes.put("mssql.statement.api", statement.telemetryBatchApi != null ? statement.telemetryBatchApi
+                                                                                       : api(statement.executeMethod));
                 attributes.put("mssql.statement.operation", operation(userSql));
                 attributes.put("mssql.statement.query_timeout", (double) Math.max(0, statement.queryTimeout));
                 attributes.put("mssql.statement.response_buffering",
@@ -201,11 +172,28 @@ final class StatementPerformanceState {
             return owner == Thread.currentThread();
         }
 
+        private static boolean containsException(Throwable terminal, Throwable expected) {
+            for (Throwable current = terminal, next; current != null;) {
+                if (current == expected) {
+                    return true;
+                }
+                next = current.getCause();
+                if (next == null && current instanceof java.sql.SQLException) {
+                    next = ((java.sql.SQLException) current).getNextException();
+                }
+                if (next == current) {
+                    break;
+                }
+                current = next;
+            }
+            return false;
+        }
+
         void fail(Exception exception, String resourceKey) {
             if (exception != null && isOwner() && failure == null) {
-                if (exception instanceof BatchUpdateException && root.batchWrapperFailure != null) {
-                    failure = root.batchWrapperFailure;
-                } else if (pending != null && containsCause(exception, pending.exception)) {
+                if (pending != null && (containsException(exception, pending.exception)
+                        || (exception instanceof java.sql.BatchUpdateException
+                                && pending.exception instanceof SQLServerException))) {
                     failure = pending;
                 } else {
                     failure = new Failure(exception, this, resourceKey);

@@ -105,24 +105,20 @@ SQLServerDriver.registerPerformanceLogCallback(new PerformanceLogCallback() {
 **`getCurrentUserSql()`** returns the SQL text submitted by the application:
 - For `Statement`: the SQL string passed to `executeQuery(sql)`, `execute(sql)`, etc.
 - For `PreparedStatement`/`CallableStatement`: the SQL passed to `prepareStatement(sql)` or `prepareCall(sql)`
-- Returns `null` for connection-level callbacks and legacy sub-activity callbacks (REQUEST_BUILD, FIRST_SERVER_RESPONSE)
+- Returns `null` for connection-level activities and sub-activities (REQUEST_BUILD, FIRST_SERVER_RESPONSE)
 
 **`getCurrentStatementType()`** returns a `StatementType` enum value:
 - `StatementType.STATEMENT` — plain `java.sql.Statement`
 - `StatementType.PREPARED_STATEMENT` — `java.sql.PreparedStatement`
 - `StatementType.CALLABLE_STATEMENT` — `java.sql.CallableStatement`
-- `null` — for connection-level callbacks and legacy sub-activity callbacks
+- `null` — for connection-level activities and sub-activities
 
 These methods are only valid **inside** a `publish()` invocation. Calling them outside
 `publish()` (e.g., from another thread or after `publish()` returns) will return `null`.
 
-> **Note**: Legacy duration callbacks for `STATEMENT_REQUEST_BUILD` and
-> `STATEMENT_FIRST_SERVER_RESPONSE` do not provide SQL or statement type. Their lifecycle
-> START and END callbacks can access both values when available. The snapshots do not retain SQL.
-
-Prepared batches sent as RPCs retain one legacy `STATEMENT_EXECUTE` sample for the entire batch,
-even when lifecycle events describe multiple server calls. Lifecycle statement invocations report
-`execute_large_update` for `executeLargeUpdate()` rather than `execute_update`.
+> **Note**: Sub-activities like `STATEMENT_REQUEST_BUILD` and `STATEMENT_FIRST_SERVER_RESPONSE`
+> do not provide SQL or statement type information. Only the top-level execution activities
+> (`STATEMENT_EXECUTE`, `STATEMENT_PREPEXEC`, `STATEMENT_PREPARE`) populate these values.
 
 #### Accessing the Application Name
 
@@ -161,7 +157,7 @@ For two pools sharing one registered callback, this yields:
 ```
 
 Unlike `getCurrentUserSql()`, this value is available for **both** connection-level and
-statement-level activities in legacy and lifecycle callbacks. When the
+statement-level activities, including `PRELOGIN`, `LOGIN`, and `CONNECTION`. When the
 `applicationName` property is not set, it returns the driver default,
 `"Microsoft JDBC Driver for SQL Server"`.
 
