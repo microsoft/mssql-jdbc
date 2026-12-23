@@ -81,9 +81,8 @@ class JSONRpcUnitTest {
         ByteBuffer expected = ByteBuffer.allocate(11).order(ByteOrder.LITTLE_ENDIAN);
         expected.put((byte) 0).put((byte) (output ? 1 : 0)).put((byte) 0xF4).putLong(-1L);
         assertEquals(expected.position(), actual.position());
-        actual.flip();
-        byte[] bytes = new byte[actual.remaining()];
-        actual.get(bytes);
+        byte[] bytes = new byte[actual.position()];
+        System.arraycopy(actual.array(), 0, bytes, 0, bytes.length);
         assertArrayEquals(expected.array(), bytes);
     }
 }
