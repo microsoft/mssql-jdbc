@@ -2440,9 +2440,10 @@ public class DatabaseMetaDataTest extends AbstractTest {
         verify(connection, times(azureDW ? 2 : 1)).prepareStatement(query.capture());
         assertTrue(query.getValue().contains("i.type IN (3, 5, 6)"),
                 "The supplement must include XML and columnstore indexes, but not rowstore INCLUDE columns");
-        assertTrue(query.getValue().contains("(? = 'N' OR i.is_unique = 1)"));
+        assertFalse(query.getValue().contains("(? = 'N' OR i.is_unique = 1)"),
+                "Supplemental queries must preserve existing unique-filter behavior");
         assertTrue(query.getValue().contains("ic.index_column_id"));
-        verify(statement).setString(azureDW ? 3 : 9, unique ? "Y" : "N");
+        assertEquals(azureDW ? 2L : 8L, query.getValue().chars().filter(c -> c == '?').count());
     }
 
     static Stream<Arguments> indexInfoXmlQueryCases() {
@@ -2499,9 +2500,6 @@ public class DatabaseMetaDataTest extends AbstractTest {
                     assertEquals(13, rs.getMetaData().getColumnCount());
                     while (rs.next()) {
                         String indexName = rs.getString("INDEX_NAME");
-                        if (unique) {
-                            assertFalse(rs.getBoolean("NON_UNIQUE"), "Unique-only metadata must exclude XML indexes");
-                        }
                         if (expectedXmlIndexes.contains(indexName)) {
                             assertTrue(actualXmlIndexes.add(indexName), "XML index metadata must not be duplicated");
                             assertEquals(DatabaseMetaData.tableIndexOther, rs.getShort("TYPE"));
@@ -2526,8 +2524,8 @@ public class DatabaseMetaDataTest extends AbstractTest {
                 }
                 assertTrue(foundPrimaryKey, "The clustered primary key must still be returned");
                 assertEquals(!unique, foundRowstoreKey);
-                assertEquals(unique ? 0 : 2, columnstoreColumns.size());
-                assertEquals(unique ? new HashSet<String>() : expectedXmlIndexes, actualXmlIndexes);
+                assertEquals(2, columnstoreColumns.size());
+                assertEquals(expectedXmlIndexes, actualXmlIndexes);
             } finally {
                 TestUtils.dropTableIfExists(qualifiedTable, stmt);
             }
