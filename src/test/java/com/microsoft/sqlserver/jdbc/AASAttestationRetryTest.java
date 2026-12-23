@@ -30,6 +30,7 @@ import java.security.interfaces.RSAPublicKey;
 import java.security.spec.ECGenParameterSpec;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.text.MessageFormat;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -149,6 +150,33 @@ class AASAttestationRetryTest {
             }
             fixture.assertNoPendingResponse();
 
+            fixture.respondWith(ResponseKind.VALID);
+            fixture.execute();
+            assertEquals(3, fixture.executions.get());
+            fixture.assertEstablishedSession();
+            fixture.assertNoPendingResponse();
+        }
+    }
+
+    @ParameterizedTest(name = "{0}/enclaveType={1}")
+    @MethodSource("versionsAndEnclaveTypes")
+    void unsupportedEnclaveTypeDoesNotEstablishSessionAndCanRecover(ColumnEncryptionVersion version,
+            int enclaveType) throws Exception {
+        try (Fixture fixture = new Fixture(version, enclaveType)) {
+            // Change only the fourth 32-bit header field (type); setup already verified the DH signature.
+            ByteBuffer.wrap(fixture.wireResponse).order(ByteOrder.LITTLE_ENDIAN).putInt(12, 3);
+
+            // Repeated attempts must reject the response without retaining a session or pending candidate.
+            for (int attempt = 1; attempt <= 2; attempt++) {
+                SQLServerException error = assertThrows(SQLServerException.class, fixture::execute);
+                assertEquals(MessageFormat.format(SQLServerException.getErrString("R_enclaveTypeInvalid"), 3),
+                        error.getMessage());
+                fixture.assertNoSession();
+                fixture.assertNoPendingResponse();
+                assertEquals(attempt, fixture.executions.get());
+            }
+
+            // A later supported response must still complete attestation after the rejected attempts.
             fixture.respondWith(ResponseKind.VALID);
             fixture.execute();
             assertEquals(3, fixture.executions.get());
