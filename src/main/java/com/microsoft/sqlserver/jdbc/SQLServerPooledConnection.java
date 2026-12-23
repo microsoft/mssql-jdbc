@@ -12,6 +12,8 @@ import javax.sql.StatementEventListener;
 import java.io.Serializable;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Vector;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.Lock;
@@ -59,6 +61,10 @@ public class SQLServerPooledConnection implements PooledConnection, Serializable
 
     /** reentrant lock for ConnectionEventListener */
     private final transient Lock listenersLock = new ReentrantLock();
+
+    private final transient Object resetEventLock = new Object();
+    private transient boolean resetting;
+    private transient List<SQLServerException> resetErrors;
 
     SQLServerPooledConnection(SQLServerDataSource ds, String user, String password) throws SQLException {
         listeners = new Vector<>();
@@ -111,6 +117,7 @@ public class SQLServerPooledConnection implements PooledConnection, Serializable
     public Connection getConnection() throws SQLException {
         if (pcLogger.isLoggable(Level.FINER))
             pcLogger.finer(toString() + " user:(default).");
+        List<SQLServerException> deferredErrors = null;
         lock.lock();
         try {
             // If physical connection is closed, throw exception per spec, this PooledConnection is dead.
@@ -138,7 +145,25 @@ public class SQLServerPooledConnection implements PooledConnection, Serializable
              */
             if (null != lastProxyConnection) {
                 // if there was a last proxy connection send reset
-                physicalConnection.resetPooledConnection();
+                synchronized (resetEventLock) {
+                    resetting = true;
+                }
+                try {
+                    physicalConnection.resetPooledConnection();
+                } finally {
+                    synchronized (resetEventLock) {
+                        resetting = false;
+                        deferredErrors = resetErrors;
+                        resetErrors = null;
+                    }
+                    if (null != deferredErrors && null != lastProxyConnection) {
+                        lastProxyConnection.internalClose();
+                        lastProxyConnection = null;
+                    }
+                }
+                if (null != deferredErrors) {
+                    throw deferredErrors.get(0);
+                }
 
                 if (!lastProxyConnection.isClosed()) {
                     if (pcLogger.isLoggable(Level.FINE)) {
@@ -160,6 +185,11 @@ public class SQLServerPooledConnection implements PooledConnection, Serializable
             return lastProxyConnection;
         } finally {
             lock.unlock();
+            if (null != deferredErrors) {
+                for (SQLServerException error : deferredErrors) {
+                    notifyListeners(error);
+                }
+            }
         }
     }
 
@@ -174,6 +204,16 @@ public class SQLServerPooledConnection implements PooledConnection, Serializable
 
         // close the proxy on fatal error event. Note exception is null then the event comes from the proxy close.
         if (null != e) {
+            synchronized (resetEventLock) {
+                // Reset can wait for idle recovery. Its thread must not wait for our checkout lock or listeners.
+                if (resetting) {
+                    if (null == resetErrors) {
+                        resetErrors = new ArrayList<>();
+                    }
+                    resetErrors.add(e);
+                    return;
+                }
+            }
             lock.lock();
             try {
                 if (null != lastProxyConnection) {
@@ -185,6 +225,10 @@ public class SQLServerPooledConnection implements PooledConnection, Serializable
             }
         }
 
+        notifyListeners(e);
+    }
+
+    private void notifyListeners(SQLServerException e) {
         // A connection handle issued from this pooled connection is closing or an error occurred in the connection
         listenersLock.lock();
         try {
