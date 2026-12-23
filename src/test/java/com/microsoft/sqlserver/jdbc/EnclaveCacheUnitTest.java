@@ -430,7 +430,9 @@ public class EnclaveCacheUnitTest {
     @ParameterizedTest
     @CsvSource({"test.vault.azure.net,https://test.vault.azure.net,/keys/cmk/version,version",
             "user@test.vault.azure.net:8443,https://test.vault.azure.net:8443,/keys/cmk/version,version",
-            "test.vault.azure.net,https://test.vault.azure.net,/keys/cmk,cmk"})
+            "test.vault.azure.net,https://test.vault.azure.net,/keys/cmk,cmk",
+            "test.vault.azure.net,https://test.vault.azure.net,/KEYS/cmk/version,version",
+            "test.vault.azure.net,https://test.vault.azure.net,/KeYs/cmk,cmk"})
     void metadataCacheMissUsesValidatedVaultHostAndPort(String authority, String expectedVaultUrl, String keyPath,
             String missingKey) throws Exception {
         TokenCredential credential = mock(TokenCredential.class);
@@ -455,6 +457,32 @@ public class EnclaveCacheUnitTest {
                 verify(keyClient).getKey("cmk");
             }
         }
+    }
+
+    /**
+     * The keys collection segment is case-insensitive for metadata and CEK operations. Preserve the supplied key name
+     * and version rather than normalizing the complete identifier.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"KEYS", "KeYs"})
+    void mixedCaseKeyCollectionRemainsSupported(String collection) throws Exception {
+        TokenCredential credential = mock(TokenCredential.class);
+        SQLServerColumnEncryptionAzureKeyVaultProvider provider = new SQLServerColumnEncryptionAzureKeyVaultProvider(
+                credential);
+        String path = "https://test.vault.azure.net/" + collection + "/Cmk/Version";
+        CryptographyClient client = cacheClient(provider, path);
+
+        assertArrayEquals(SIGNATURE, provider.signColumnMasterKeyMetadata(path, true));
+        assertTrue(provider.verifyColumnMasterKeyMetadata(path, true, SIGNATURE));
+        assertEquals(SQLServerException.getErrString("R_NullColumnEncryptionKey"),
+                assertThrows(SQLServerException.class,
+                        () -> provider.encryptColumnEncryptionKey(path, "RSA_OAEP", null)).getMessage());
+        assertEquals(SQLServerException.getErrString("R_NullEncryptedColumnEncryptionKey"),
+                assertThrows(SQLServerException.class,
+                        () -> provider.decryptColumnEncryptionKey(path, "RSA_OAEP", null)).getMessage());
+        verify(client, times(2)).sign(eq(SignatureAlgorithm.RS256), any(byte[].class));
+        verify(client).verify(eq(SignatureAlgorithm.RS256), any(byte[].class), eq(SIGNATURE));
+        verifyNoInteractions(credential);
     }
 
     private static void assertUntrustedMetadataPath(SQLServerColumnEncryptionAzureKeyVaultProvider provider,
