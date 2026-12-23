@@ -45,6 +45,19 @@ final class Util {
     /** Maximum valid TCP port number. */
     static final int MAX_PORT_NUMBER = 65535;
 
+    /** Credential property names shared by diagnostic logging and JNDI property filtering. */
+    private static final Set<String> SENSITIVE_PROPERTIES;
+    static {
+        Set<String> s = new HashSet<>();
+        s.add(SQLServerDriverStringProperty.PASSWORD.toString().toLowerCase(Locale.ENGLISH));
+        s.add(SQLServerDriverStringProperty.ACCESS_TOKEN.toString().toLowerCase(Locale.ENGLISH));
+        s.add(SQLServerDriverStringProperty.KEY_STORE_SECRET.toString().toLowerCase(Locale.ENGLISH));
+        s.add(SQLServerDriverStringProperty.KEY_VAULT_PROVIDER_CLIENT_KEY.toString().toLowerCase(Locale.ENGLISH));
+        s.add(SQLServerDriverStringProperty.CLIENT_KEY_PASSWORD.toString().toLowerCase(Locale.ENGLISH));
+        s.add(SQLServerDriverStringProperty.AAD_SECURE_PRINCIPAL_SECRET.toString().toLowerCase(Locale.ENGLISH));
+        SENSITIVE_PROPERTIES = Collections.unmodifiableSet(s);
+    }
+
     /** Words that begin a T-SQL statement other than a procedure call. */
     static final Set<String> TSQL_STATEMENT_KEYWORDS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
             "ALTER", "BACKUP", "BEGIN", "BREAK", "BULK", "CHECKPOINT", "CLOSE", "COMMIT", "CONTINUE", "CREATE", "DBCC",
@@ -325,8 +338,24 @@ final class Util {
     }
 
     /**
+     * Identifies credential properties whose values must be omitted from logging and JNDI property serialization.
+     * The comparison is case-insensitive and includes password/secret suffixes for future properties. Keeping this
+     * classification here lets URL parsing share it without loading DataSource or JNDI classes.
+     *
+     * @param propertyName
+     *        the connection property name
+     * @return whether the property holds credential material
+     */
+    static boolean isSensitiveProperty(String propertyName) {
+        if (null == propertyName)
+            return false;
+        String lower = propertyName.toLowerCase(Locale.ENGLISH);
+        return SENSITIVE_PROPERTIES.contains(lower) || lower.endsWith("password") || lower.endsWith("secret");
+    }
+
+    /**
      * Parse a JDBC URL into a set of properties.
-     * 
+     *
      * @param url
      *        the JDBC URL
      * @param logger
@@ -484,8 +513,8 @@ final class Util {
                         if (null != name) {
                             if (logger.isLoggable(Level.FINE)) {
                                 if (!name.equals(SQLServerDriverStringProperty.USER.toString())) {
-                                    if (!name.toLowerCase(Locale.ENGLISH).contains("password")
-                                            && !name.toLowerCase(Locale.ENGLISH).contains("keystoresecret")) {
+                                    // Use the same value filtering for all URL parser transitions.
+                                    if (!isSensitiveProperty(name)) {
                                         logger.fine("Property:" + name + " Value:" + value);
                                     } else {
                                         logger.fine("Property:" + name);
@@ -534,7 +563,7 @@ final class Util {
                             if (null != name) {
                                 if (logger.isLoggable(Level.FINE)) {
                                     if (!name.equals(SQLServerDriverStringProperty.USER.toString())
-                                            && !name.equals(SQLServerDriverStringProperty.PASSWORD.toString()))
+                                            && !isSensitiveProperty(name))
                                         logger.fine("Property:" + name + " Value:" + value);
                                 }
                                 p.put(name, value);
@@ -614,9 +643,7 @@ final class Util {
                 name = SQLServerDriver.getNormalizedPropertyName(name, logger);
                 if (null != name) {
                     if (logger.isLoggable(Level.FINE)) {
-                        if (!name.equals(SQLServerDriverStringProperty.USER.toString())
-                                && !name.equals(SQLServerDriverStringProperty.PASSWORD.toString())
-                                && !name.equals(SQLServerDriverStringProperty.KEY_STORE_SECRET.toString()))
+                        if (!name.equals(SQLServerDriverStringProperty.USER.toString()) && !isSensitiveProperty(name))
                             logger.fine("Property:" + name + " Value:" + value);
                     }
                     p.put(name, value);

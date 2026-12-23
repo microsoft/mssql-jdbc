@@ -107,7 +107,7 @@ public final class SQLServerXADataSource extends SQLServerConnectionPoolDataSour
             loggerExternal.entering(getClassNameLogging(), "getReference");
         Reference ref = getReferenceInternal("com.microsoft.sqlserver.jdbc.SQLServerXADataSource");
         if (loggerExternal.isLoggable(Level.FINER))
-            loggerExternal.exiting(getClassNameLogging(), "getReference", ref);
+            loggerExternal.exiting(getClassNameLogging(), "getReference");
         return ref;
     }
 

@@ -58,7 +58,7 @@ public class SQLServerConnectionPoolDataSource extends SQLServerDataSource imple
             loggerExternal.entering(getClassNameLogging(), "getReference");
         Reference ref = getReferenceInternal("com.microsoft.sqlserver.jdbc.SQLServerConnectionPoolDataSource");
         if (loggerExternal.isLoggable(Level.FINER))
-            loggerExternal.exiting(getClassNameLogging(), "getReference", ref);
+            loggerExternal.exiting(getClassNameLogging(), "getReference");
         return ref;
     }
 

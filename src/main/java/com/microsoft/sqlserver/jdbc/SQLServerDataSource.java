@@ -8,12 +8,8 @@ package com.microsoft.sqlserver.jdbc;
 import java.io.PrintWriter;
 import java.sql.Connection;
 import java.sql.SQLException;
-import java.util.Collections;
 import java.util.Enumeration;
-import java.util.HashSet;
-import java.util.Locale;
 import java.util.Properties;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -873,7 +869,8 @@ public class SQLServerDataSource
     @Override
     public void setURL(String url) {
         if (loggerExternal.isLoggable(Level.FINER)) {
-            loggerExternal.entering(getClassNameLogging(), "setURL", url);
+            // URLs can embed credentials, so trace the invocation without attaching the value.
+            loggerExternal.entering(getClassNameLogging(), "setURL");
         }
         // URL is not stored in a property set, it is maintained separately.
         dataSourceURL = url;
@@ -892,7 +889,7 @@ public class SQLServerDataSource
         if (null == dataSourceURL)
             url = "jdbc:sqlserver://";
         if (loggerExternal.isLoggable(Level.FINER)) {
-            loggerExternal.exiting(getClassNameLogging(), "getURL", url);
+            loggerExternal.exiting(getClassNameLogging(), "getURL");
         }
         return url;
     }
@@ -1627,7 +1624,8 @@ public class SQLServerDataSource
      */
     private void setStringProperty(Properties props, String propKey, String propValue) {
         if (loggerExternal.isLoggable(Level.FINER)) {
-            if (!propKey.contains("password") && !propKey.contains("Password")) {
+            // Omit values before creating the LogRecord, including for handlers that bypass formatting.
+            if (!Util.isSensitiveProperty(propKey)) {
                 loggerExternal.entering(getClassNameLogging(), "set" + propKey, propValue);
             } else {
                 loggerExternal.entering(getClassNameLogging(), "set" + propKey);
@@ -1655,8 +1653,7 @@ public class SQLServerDataSource
         String propValue = props.getProperty(propKey);
         if (null == propValue)
             propValue = defaultValue;
-        if (loggerExternal.isLoggable(Level.FINER) && !propKey.contains("password")
-                && !propKey.contains("Password")) {
+        if (loggerExternal.isLoggable(Level.FINER) && !Util.isSensitiveProperty(propKey)) {
             loggerExternal.exiting(getClassNameLogging(), "get" + propKey, propValue);
         }
         return propValue;
@@ -1829,7 +1826,7 @@ public class SQLServerDataSource
         }
         Reference ref = getReferenceInternal("com.microsoft.sqlserver.jdbc.SQLServerDataSource");
         if (loggerExternal.isLoggable(Level.FINER)) {
-            loggerExternal.exiting(getClassNameLogging(), "getReference", ref);
+            loggerExternal.exiting(getClassNameLogging(), "getReference");
         }
         return ref;
     }
@@ -1861,13 +1858,14 @@ public class SQLServerDataSource
                 // Do not add any credential-bearing property to the Reference.
                 // A JNDI Reference may be persisted or inspected by code that
                 // should not receive plaintext secrets.
-                if (!isSensitiveReferenceProperty(propertyName))
+                if (!Util.isSensitiveProperty(propertyName))
                     ref.add(new StringRefAddr(propertyName, connectionProps.getProperty(propertyName)));
             }
         }
 
         // Add dataSourceURL and dataSourceDescription as these will not appear
         // in connectionProps.
+        // Callers must not trace the Reference: its URL can contain embedded credentials.
         if (null != dataSourceURL)
             ref.add(new StringRefAddr("dataSourceURL", dataSourceURL));
 
@@ -1875,36 +1873,6 @@ public class SQLServerDataSource
             ref.add(new StringRefAddr("dataSourceDescription", dataSourceDescription));
 
         return ref;
-    }
-
-    /**
-     * Connection property names (compared case-insensitively) that carry credential material and must never be
-     * serialized into the JNDI {@link Reference} returned by {@link #getReference()}. {@code trustStorePassword} is
-     * handled separately via the stripped-marker mechanism.
-     */
-    private static final Set<String> SENSITIVE_REFERENCE_PROPERTIES;
-    static {
-        Set<String> s = new HashSet<>();
-        s.add(SQLServerDriverStringProperty.PASSWORD.toString().toLowerCase(Locale.ENGLISH));
-        s.add(SQLServerDriverStringProperty.ACCESS_TOKEN.toString().toLowerCase(Locale.ENGLISH));
-        s.add(SQLServerDriverStringProperty.KEY_STORE_SECRET.toString().toLowerCase(Locale.ENGLISH));
-        s.add(SQLServerDriverStringProperty.KEY_VAULT_PROVIDER_CLIENT_KEY.toString().toLowerCase(Locale.ENGLISH));
-        s.add(SQLServerDriverStringProperty.CLIENT_KEY_PASSWORD.toString().toLowerCase(Locale.ENGLISH));
-        s.add(SQLServerDriverStringProperty.AAD_SECURE_PRINCIPAL_SECRET.toString().toLowerCase(Locale.ENGLISH));
-        SENSITIVE_REFERENCE_PROPERTIES = Collections.unmodifiableSet(s);
-    }
-
-    /**
-     * Returns {@code true} if the given connection property name holds sensitive credential material that must be
-     * omitted from a JNDI {@link Reference}. The comparison is case-insensitive and also treats any property name that
-     * ends with {@code "password"} or {@code "secret"} as sensitive so that future properties are covered by default.
-     */
-    private static boolean isSensitiveReferenceProperty(String propertyName) {
-        if (null == propertyName)
-            return false;
-        String lower = propertyName.toLowerCase(Locale.ENGLISH);
-        return SENSITIVE_REFERENCE_PROPERTIES.contains(lower) || lower.endsWith("password")
-                || lower.endsWith("secret");
     }
 
     /**
