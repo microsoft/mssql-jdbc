@@ -291,6 +291,9 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
     /** flag indicating whether server is Azure MI */
     private Boolean isAzureMI = null;
 
+    /** flag indicating whether server is a dedicated Azure Synapse SQL pool */
+    private Boolean isAzureSynapseDedicated = null;
+
     /** flag indicating whether server supports transactions */
     private Boolean supportsTransactions = null;
 
@@ -2122,7 +2125,10 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
     final void initResettableValues() {
         setLockTimeout();
         rolledBackTransaction = false;
-        transactionIsolationLevel = Connection.TRANSACTION_READ_COMMITTED;// default isolation level
+        // Routing during recovery must preserve the isolation cache for the restored session.
+        if (!sessionRecovery.isReconnectRunning()) {
+            transactionIsolationLevel = Connection.TRANSACTION_READ_COMMITTED;
+        }
         maxFieldSize = 0; // default: 0 --> no limit
         maxRows = 0; // default: 0 --> no limit
         databaseAutoCommitMode = true;// auto commit mode
@@ -2354,7 +2360,13 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
             bulkCopyOperationCache.clear();
         }
 
-        setSessionProperties();        
+        setSessionProperties();
+        String isolation = activeConnectionProperties
+                .getProperty(SQLServerDriverStringProperty.DEFAULT_TRANSACTION_ISOLATION.toString());
+        if ((null == isolation || isolation.isEmpty()) && !isAzureSynapseDedicated()) {
+            // SQL Server's session reset does not restore isolation; dedicated Synapse rejects READ COMMITTED.
+            setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+        }
     }
 
     /**
@@ -3910,8 +3922,11 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
             }
 
             state = State.OPENED;
-            setSessionProperties();
-            
+            // Recovery restores the current session state; do not overwrite it with login defaults.
+            if (!sessionRecovery.isReconnectRunning()) {
+                setSessionProperties();
+            }
+
             // Socket timeout is bounded by loginTimeout during the login phase.
             // Reset socket timeout back to the original value.
             tdsChannel.resetTcpSocketTimeout();
@@ -9890,6 +9905,7 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
                 isAzureDW = (engineEdition == ENGINE_EDITION_SQL_AZURE_SYNAPSE_ANALYTICS
                         || engineEdition == ENGINE_EDITION_SQL_AZURE_SYNAPSE_SERVERLESS_SQL_POOL);
                 isAzureMI = (engineEdition == ENGINE_EDITION_SQL_AZURE_MI);
+                isAzureSynapseDedicated = (engineEdition == ENGINE_EDITION_SQL_AZURE_SYNAPSE_ANALYTICS);
 
             } catch (SQLException e) {
                 if (loggerExternal.isLoggable(Level.FINER))
@@ -9897,11 +9913,22 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
                 isAzure = false;
                 isAzureDW = false;
                 isAzureMI = false;
+                isAzureSynapseDedicated = false;
             }
             return isAzure;
         } else {
             return isAzure;
         }
+    }
+
+    /**
+     * Checks if connection is established to a dedicated Azure Synapse SQL pool.
+     *
+     * @return if connected to a dedicated Azure Synapse SQL pool
+     */
+    private boolean isAzureSynapseDedicated() throws SQLServerException {
+        isAzure();
+        return isAzureSynapseDedicated;
     }
 
     /**
