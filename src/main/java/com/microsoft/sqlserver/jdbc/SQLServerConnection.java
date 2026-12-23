@@ -9827,6 +9827,7 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
                 isAzure = false;
                 isAzureDW = false;
                 isAzureMI = false;
+                isAzureSynapseDedicated = false;
             }
             return isAzure;
         } else {

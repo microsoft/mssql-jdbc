@@ -33,6 +33,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.sql.Connection;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.time.OffsetDateTime;
@@ -139,11 +140,21 @@ public class SQLServerConnectionUnitTest {
     @Test
     void testPooledResetSkipsDefaultIsolationOnDedicatedSynapse() throws Exception {
         SQLServerConnection con = pooledResetConnection(new Properties());
+        doNothing().when(con).doSecurityCheck();
         mockEngineEdition(con, 6);
-        con.resetPooledConnection();
-        con.resetPooledConnection();
-        verify(con, never()).setTransactionIsolation(anyInt());
-        verify(con, times(1)).createStatement();
+        SQLServerPooledConnection pooled = pooledConnection(con);
+        try {
+            Connection first = pooled.getConnection();
+            Connection second = pooled.getConnection();
+            Connection third = pooled.getConnection();
+            assertTrue(first.isClosed());
+            assertTrue(second.isClosed());
+            assertFalse(third.isClosed());
+            verify(con, never()).setTransactionIsolation(anyInt());
+            verify(con, times(1)).createStatement();
+        } finally {
+            pooled.close();
+        }
     }
 
     @ParameterizedTest
@@ -166,14 +177,20 @@ public class SQLServerConnectionUnitTest {
         verify(con, never()).createStatement();
     }
 
-    @Test
-    void testPooledResetWithUnknownServerTypeDoesNotSendIsolationCommand() throws Exception {
+    @ParameterizedTest
+    @ValueSource(ints = {3, 6})
+    void testPooledResetCachesDetectionFailureAsNonAzure(int edition) throws Exception {
         SQLServerConnection con = pooledResetConnection(new Properties());
+        Statement statement = mockEngineEdition(con, edition);
         SQLServerException failure = new SQLServerException("Engine detection failed", null);
-        doThrow(failure).when(con).createStatement();
-        // The current getter unboxes the undetermined flag after isAzure() catches the detection failure.
-        assertThrows(NullPointerException.class, con::resetPooledConnection);
-        verify(con, never()).setTransactionIsolation(anyInt());
+        doThrow(failure).doReturn(statement).when(con).createStatement();
+        con.resetPooledConnection();
+        con.resetPooledConnection();
+        verify(con, times(1)).createStatement();
+        assertFalse(con.isAzure());
+        assertFalse(con.isAzureDW());
+        assertFalse(con.isAzureMI());
+        verify(con, times(2)).setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
     }
 
     @ParameterizedTest
@@ -195,23 +212,58 @@ public class SQLServerConnectionUnitTest {
         }
     }
 
-    @Test
-    void testAzureDetectionFailureDoesNotCacheDedicatedSynapseAsFalse() throws Exception {
+    @ParameterizedTest
+    @ValueSource(ints = {3, 6})
+    void testAzureDetectionFailureLeavesPooledResetUsable(int edition) throws Exception {
         SQLServerConnection con = pooledResetConnection(new Properties());
+        Statement statement = mockEngineEdition(con, edition);
         SQLServerException failure = new SQLServerException("Engine detection failed", null);
-        doThrow(failure).when(con).createStatement();
+        doThrow(failure).doReturn(statement).when(con).createStatement();
         assertFalse(con.isAzure());
-        assertThrows(NullPointerException.class, con::resetPooledConnection);
-        verify(con, never()).setTransactionIsolation(anyInt());
+        con.resetPooledConnection();
+        assertFalse(con.isAzure());
+        assertFalse(con.isAzureDW());
+        assertFalse(con.isAzureMI());
+        verify(con, times(1)).createStatement();
+        verify(con).setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
     }
 
-    private void mockEngineEdition(SQLServerConnection con, int edition) throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"execute", "read", "close"})
+    void testPooledResetCachesServerTypeQueryFailureAsNonAzure(String stage) throws Exception {
+        SQLServerConnection con = pooledResetConnection(new Properties());
+        Statement statement = mock(Statement.class);
+        ResultSet rows = mock(ResultSet.class);
+        doReturn(statement).when(con).createStatement();
+        when(statement.executeQuery(anyString())).thenReturn(rows);
+        when(rows.next()).thenReturn(true);
+        when(rows.getInt(1)).thenReturn(6);
+        SQLException failure = new SQLException("Engine query failed", "HY000", 123);
+        if ("execute".equals(stage)) {
+            when(statement.executeQuery(anyString())).thenThrow(failure).thenReturn(rows);
+        } else if ("read".equals(stage)) {
+            when(rows.getInt(1)).thenThrow(failure).thenReturn(6);
+        } else {
+            doThrow(failure).doNothing().when(rows).close();
+        }
+
+        con.resetPooledConnection();
+        con.resetPooledConnection();
+        assertFalse(con.isAzure());
+        assertFalse(con.isAzureDW());
+        assertFalse(con.isAzureMI());
+        verify(con, times(1)).createStatement();
+        verify(con, times(2)).setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+    }
+
+    private Statement mockEngineEdition(SQLServerConnection con, int edition) throws Exception {
         Statement statement = mock(Statement.class);
         ResultSet rows = mock(ResultSet.class);
         doReturn(statement).when(con).createStatement();
         when(statement.executeQuery("SELECT CAST(SERVERPROPERTY('EngineEdition') as INT)")).thenReturn(rows);
         when(rows.next()).thenReturn(true);
         when(rows.getInt(1)).thenReturn(edition);
+        return statement;
     }
 
     private SQLServerConnection pooledResetConnection(Properties properties) throws Exception {
@@ -239,6 +291,12 @@ public class SQLServerConnectionUnitTest {
         con.resetNonRoutingEnvchangeValues();
 
         assertEquals(recovering ? level : Connection.TRANSACTION_READ_COMMITTED, con.getTransactionIsolation());
+    }
+
+    private SQLServerPooledConnection pooledConnection(SQLServerConnection physical) throws SQLException {
+        SQLServerDataSource source = mock(SQLServerDataSource.class);
+        when(source.getConnectionInternal(any(), any(), any())).thenReturn(physical);
+        return new SQLServerPooledConnection(source, null, null);
     }
 
     @Test

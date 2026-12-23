@@ -107,6 +107,7 @@ public class PoolingTest extends AbstractTest {
     }
 
     @ParameterizedTest
+    @Tag(Constants.xAzureSQLDW)
     @CsvSource({"1, 0", "2, 0", "4, 0", "8, 0", "1, 1", "2, 1", "4, 1", "8, 1"})
     public void testPooledConnectionResetsTransactionIsolation(int previousLevel, int retryCount) throws SQLException {
         SQLServerConnectionPoolDataSource ds = new SQLServerConnectionPoolDataSource();
@@ -129,6 +130,7 @@ public class PoolingTest extends AbstractTest {
     }
 
     @ParameterizedTest
+    @Tag(Constants.xAzureSQLDW)
     @CsvSource({"'', 2", "READ_UNCOMMITTED, 1", "READ_COMMITTED, 2", "REPEATABLE_READ, 4", "SERIALIZABLE, 8"})
     public void testPooledConnectionResetsSqlTransactionIsolation(String defaultLevel,
             int expectedLevel) throws SQLException {
