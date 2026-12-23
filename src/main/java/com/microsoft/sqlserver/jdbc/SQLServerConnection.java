@@ -2360,13 +2360,16 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
             bulkCopyOperationCache.clear();
         }
 
-        setSessionProperties();
         String isolation = activeConnectionProperties
                 .getProperty(SQLServerDriverStringProperty.DEFAULT_TRANSACTION_ISOLATION.toString());
-        if ((null == isolation || isolation.isEmpty()) && !isAzureSynapseDedicated()) {
-            // SQL Server's session reset does not restore isolation; dedicated Synapse rejects READ COMMITTED.
+        boolean resetIsolation = null == isolation || isolation.isEmpty()
+                || (sessionRecovery.isConnectionRecoveryNegotiated() && !"READ_COMMITTED".equalsIgnoreCase(isolation));
+        if (resetIsolation && !isAzureSynapseDedicated()) {
+            // Reset preserves server isolation but clears the recovery delta. Reapplying an unchanged level
+            // is a no-op on the server, so establish READ COMMITTED before applying the configured default.
             setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
         }
+        setSessionProperties();
     }
 
     /**

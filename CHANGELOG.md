@@ -42,6 +42,10 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/)
 
 ### Fixed
 
+- **Preserve Configured Pooled Isolation During Idle Recovery** [#3119](https://github.com/microsoft/mssql-jdbc/issues/3119)
+  - **What was fixed**: Reused pooled connections retain their configured transaction isolation after idle recovery, even when the previous borrower used that same level.
+  - **Impact**: When idle recovery is negotiated, pooled checkout on supported servers may require an extra round trip for a configured isolation level other than `READ_COMMITTED`.
+
 - **Fix Stored-Procedure Routing and Typed Values in Direct Execution** [#3083](https://github.com/microsoft/mssql-jdbc/pull/3083)
   - **What was fixed**: Routed stored-procedure calls through typed RPC execution and corrected direct literal handling for numeric targets, temporal values and Calendar time zones, national character types, negative values, adjacent keywords, unset parameters, and generated keys.
   - **Who benefits**: Applications using `prepareMethod=none`, or `scopeTempTablesToConnection` when it selects direct execution.

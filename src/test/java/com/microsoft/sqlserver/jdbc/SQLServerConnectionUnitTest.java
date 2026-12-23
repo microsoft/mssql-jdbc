@@ -21,6 +21,7 @@ import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -56,6 +57,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.InOrder;
 
 import com.azure.core.credential.AccessToken;
 import com.azure.core.credential.TokenRequestContext;
@@ -119,14 +121,21 @@ public class SQLServerConnectionUnitTest {
         verify(con).setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
     }
 
-    @Test
-    void testPooledResetHonorsConfiguredIsolation() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void testPooledResetHonorsConfiguredIsolation(boolean recoveryNegotiated) throws Exception {
         Properties properties = new Properties();
         properties.setProperty("defaultTransactionIsolation", "SERIALIZABLE");
         SQLServerConnection con = pooledResetConnection(properties);
+        con.getSessionRecovery().setConnectionRecoveryNegotiated(recoveryNegotiated);
         con.resetPooledConnection();
-        verify(con).setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
-        verify(con, never()).setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+        InOrder order = inOrder(con);
+        if (recoveryNegotiated) {
+            order.verify(con).setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+        } else {
+            verify(con, never()).setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+        }
+        order.verify(con).setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
     }
 
     @Test
@@ -166,15 +175,17 @@ public class SQLServerConnectionUnitTest {
         verify(con).setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
     }
 
-    @Test
-    void testPooledResetHonorsExplicitIsolationOnDedicatedSynapse() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void testPooledResetHonorsExplicitIsolationOnDedicatedSynapse(boolean recoveryNegotiated) throws Exception {
         Properties properties = new Properties();
         properties.setProperty("defaultTransactionIsolation", "READ_UNCOMMITTED");
         SQLServerConnection con = pooledResetConnection(properties);
         mockEngineEdition(con, 6);
+        con.getSessionRecovery().setConnectionRecoveryNegotiated(recoveryNegotiated);
         con.resetPooledConnection();
         verify(con).setTransactionIsolation(Connection.TRANSACTION_READ_UNCOMMITTED);
-        verify(con, never()).createStatement();
+        verify(con, never()).setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
     }
 
     @ParameterizedTest
