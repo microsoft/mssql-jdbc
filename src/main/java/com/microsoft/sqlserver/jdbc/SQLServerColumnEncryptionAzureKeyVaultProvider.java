@@ -113,9 +113,6 @@ public class SQLServerColumnEncryptionAzureKeyVaultProvider extends SQLServerCol
 
     private final static java.util.logging.Logger akvLogger = java.util.logging.Logger
             .getLogger("com.microsoft.sqlserver.jdbc.SQLServerColumnEncryptionAzureKeyVaultProvider");
-    private static final int KEY_NAME_INDEX = 4;
-    private static final int KEY_URL_SPLIT_LENGTH_WITH_VERSION = 6;
-    private static final String KEY_URL_DELIMITER = "/";
     private static final String NULL_VALUE = "R_NullValue";
 
     private HttpPipeline keyVaultPipeline;
@@ -618,15 +615,16 @@ public class SQLServerColumnEncryptionAzureKeyVaultProvider extends SQLServerCol
 
     /**
      * Validates that a nonempty key path targets a configured trusted endpoint. Endpoint matching is case-insensitive
-     * and respects DNS label boundaries; leading-dot entries require a subdomain.
+     * and respects DNS label boundaries; leading-dot entries require a subdomain. The path must identify a key using
+     * /keys/{name} with an optional version segment.
      *
      * @param masterKeyPath
      *        Azure Key Vault key URL to validate.
-     * @return The validated URI host and port, if specified.
+     * @return The validated vault URL, key name and optional version.
      * @throws SQLServerException
      *         if the path is empty, malformed, or does not match a trusted endpoint.
      */
-    private String validateNonEmptyAKVPath(String masterKeyPath) throws SQLServerException {
+    private KeyVaultKeyPath validateNonEmptyAKVPath(String masterKeyPath) throws SQLServerException {
         // throw appropriate error if masterKeyPath is null or empty
         if (null == masterKeyPath || masterKeyPath.trim().isEmpty()) {
             MessageFormat form = new MessageFormat(SQLServerException.getErrString("R_AKVPathNull"));
@@ -635,6 +633,10 @@ public class SQLServerColumnEncryptionAzureKeyVaultProvider extends SQLServerCol
         } else {
             try {
                 URI parsedUri = new URI(masterKeyPath);
+                String[] segments = null == parsedUri.getRawPath() ? new String[0]
+                                                                   : parsedUri.getRawPath().split("/", -1);
+                boolean validKeyPath = (3 == segments.length || 4 == segments.length) && "keys".equals(segments[1])
+                        && !segments[2].isEmpty() && (3 == segments.length || !segments[3].isEmpty());
 
                 // A valid URI.
                 // Check if it is pointing to a trusted endpoint.
@@ -646,9 +648,11 @@ public class SQLServerColumnEncryptionAzureKeyVaultProvider extends SQLServerCol
                     String trustedEndpoint = endpoint.toLowerCase(Locale.ENGLISH);
                     // Match complete DNS labels rather than arbitrary hostname suffixes.
                     String suffix = trustedEndpoint.startsWith(".") ? trustedEndpoint : "." + trustedEndpoint;
-                    if (null != host && (host.equals(trustedEndpoint) || host.endsWith(suffix))) {
+                    if (validKeyPath && null != host && (host.equals(trustedEndpoint) || host.endsWith(suffix))) {
                         int port = parsedUri.getPort();
-                        return -1 == port ? parsedUri.getHost() : parsedUri.getHost() + ":" + port;
+                        String authority = -1 == port ? parsedUri.getHost() : parsedUri.getHost() + ":" + port;
+                        return new KeyVaultKeyPath("https://" + authority, segments[2],
+                                4 == segments.length ? segments[3] : null);
                     }
                 }
             } catch (URISyntaxException e) {
@@ -660,6 +664,21 @@ public class SQLServerColumnEncryptionAzureKeyVaultProvider extends SQLServerCol
             MessageFormat form = new MessageFormat(SQLServerException.getErrString("R_AKVMasterKeyPathInvalid"));
             Object[] msgArgs = {masterKeyPath};
             throw new SQLServerException(null, form.format(msgArgs), null, 0, false);
+        }
+    }
+
+    /**
+     * Keeps the validated destination and key identity together for client creation and key retrieval.
+     */
+    private static final class KeyVaultKeyPath {
+        final String vaultUrl;
+        final String name;
+        final String version;
+
+        KeyVaultKeyPath(String vaultUrl, String name, String version) {
+            this.vaultUrl = vaultUrl;
+            this.name = name;
+            this.version = version;
         }
     }
 
@@ -798,24 +817,19 @@ public class SQLServerColumnEncryptionAzureKeyVaultProvider extends SQLServerCol
      *         If there was an error retrieving the key from Key Vault.
      */
     private KeyVaultKey getKeyVaultKey(String masterKeyPath) throws SQLServerException {
-        String[] keyTokens = masterKeyPath.split(KEY_URL_DELIMITER);
-        String keyName = keyTokens[KEY_NAME_INDEX];
-        String keyVersion = null;
-        if (keyTokens.length == KEY_URL_SPLIT_LENGTH_WITH_VERSION) {
-            keyVersion = keyTokens[keyTokens.length - 1];
-        }
+        KeyVaultKeyPath keyPath = validateNonEmptyAKVPath(masterKeyPath);
 
         try {
-            KeyClient keyClient = getKeyClient(masterKeyPath);
+            KeyClient keyClient = getKeyClient(masterKeyPath, keyPath);
             KeyVaultKey retrievedKey;
-            if (null != keyVersion) {
-                retrievedKey = keyClient.getKey(keyName, keyVersion);
+            if (null != keyPath.version) {
+                retrievedKey = keyClient.getKey(keyPath.name, keyPath.version);
             } else {
-                retrievedKey = keyClient.getKey(keyName);
+                retrievedKey = keyClient.getKey(keyPath.name);
             }
             if (null == retrievedKey) {
                 MessageFormat form = new MessageFormat(SQLServerException.getErrString("R_AKVKeyNotFound"));
-                Object[] msgArgs = {keyTokens[keyTokens.length - 1]};
+                Object[] msgArgs = {null == keyPath.version ? keyPath.name : keyPath.version};
                 throw new SQLServerException(null, form.format(msgArgs), null, 0, false);
             }
 
@@ -837,15 +851,17 @@ public class SQLServerColumnEncryptionAzureKeyVaultProvider extends SQLServerCol
      * 
      * @param masterKeyPath
      *        The key path for which the {@link KeyClient} will be created, if it does not exist.
+     * @param keyPath
+     *        Validated destination and key identity.
      * @return The {@link KeyClient} associated with the key path.
      * @throws SQLServerException
      *         if the key path is invalid.
      */
-    private KeyClient getKeyClient(String masterKeyPath) throws SQLServerException {
+    private KeyClient getKeyClient(String masterKeyPath, KeyVaultKeyPath keyPath) throws SQLServerException {
         if (cachedKeyClients.containsKey(masterKeyPath)) {
             return cachedKeyClients.get(masterKeyPath);
         }
-        String vaultUrl = "https://" + validateNonEmptyAKVPath(masterKeyPath);
+        String vaultUrl = keyPath.vaultUrl;
 
         KeyClient keyClient;
         if (null != credential) {

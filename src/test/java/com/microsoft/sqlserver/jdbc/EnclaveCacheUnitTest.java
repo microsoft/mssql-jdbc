@@ -399,15 +399,45 @@ public class EnclaveCacheUnitTest {
         }
     }
 
+    /**
+     * A trusted host still requires a key name, including when a client has already been cached for that URL.
+     */
     @ParameterizedTest
-    @CsvSource({"test.vault.azure.net,https://test.vault.azure.net",
-            "user@test.vault.azure.net:8443,https://test.vault.azure.net:8443"})
-    void metadataCacheMissUsesValidatedVaultHostAndPort(String authority, String expectedVaultUrl) throws Exception {
+    @ValueSource(strings = {"https://test.vault.azure.net", "https://test.vault.azure.net/",
+            "https://test.vault.azure.net/keys", "https://test.vault.azure.net/keys/",
+            "https://test.vault.azure.net/keys//version", "https://test.vault.azure.net/notkeys/cmk",
+            "https://test.vault.azure.net/keys/cmk/version/extra"})
+    void metadataRejectsIncompleteKeyPaths(String path) throws Exception {
+        SQLServerColumnEncryptionAzureKeyVaultProvider provider = new SQLServerColumnEncryptionAzureKeyVaultProvider(
+                mock(TokenCredential.class));
+        // First exercise a cache miss, then ensure cached clients do not bypass path validation.
+        try (MockedConstruction<KeyClientBuilder> builders = mockConstruction(KeyClientBuilder.class)) {
+            String expected = MessageFormat.format(SQLServerException.getErrString("R_AKVMasterKeyPathInvalid"), path);
+            assertEquals(expected,
+                    assertThrows(SQLServerException.class, () -> provider.signColumnMasterKeyMetadata(path, true))
+                            .getMessage());
+            assertEquals(expected, assertThrows(SQLServerException.class,
+                    () -> provider.verifyColumnMasterKeyMetadata(path, true, SIGNATURE)).getMessage());
+            assertTrue(builders.constructed().isEmpty());
+        }
+        assertUntrustedMetadataPath(provider, path);
+    }
+
+    /**
+     * Cache misses use the validated host, explicit port and key identity without copying user information.
+     * Both versioned and versionless key paths remain supported.
+     */
+    @ParameterizedTest
+    @CsvSource({"test.vault.azure.net,https://test.vault.azure.net,/keys/cmk/version,version",
+            "user@test.vault.azure.net:8443,https://test.vault.azure.net:8443,/keys/cmk/version,version",
+            "test.vault.azure.net,https://test.vault.azure.net,/keys/cmk,cmk"})
+    void metadataCacheMissUsesValidatedVaultHostAndPort(String authority, String expectedVaultUrl, String keyPath,
+            String missingKey) throws Exception {
         TokenCredential credential = mock(TokenCredential.class);
         SQLServerColumnEncryptionAzureKeyVaultProvider provider = new SQLServerColumnEncryptionAzureKeyVaultProvider(
                 credential);
         KeyClient keyClient = mock(KeyClient.class);
-        String path = "https://" + authority + "/keys/cmk/version";
+        String path = "https://" + authority + keyPath;
 
         try (MockedConstruction<KeyClientBuilder> builders = mockConstruction(KeyClientBuilder.class,
                 withSettings().defaultAnswer(RETURNS_SELF),
@@ -415,11 +445,15 @@ public class EnclaveCacheUnitTest {
             SQLServerException error = assertThrows(SQLServerException.class,
                     () -> provider.signColumnMasterKeyMetadata(path, true));
 
-            assertEquals(MessageFormat.format(SQLServerException.getErrString("R_AKVKeyNotFound"), "version"),
+            assertEquals(MessageFormat.format(SQLServerException.getErrString("R_AKVKeyNotFound"), missingKey),
                     error.getMessage());
             assertEquals(1, builders.constructed().size());
             verify(builders.constructed().get(0)).vaultUrl(expectedVaultUrl);
-            verify(keyClient).getKey("cmk", "version");
+            if ("version".equals(missingKey)) {
+                verify(keyClient).getKey("cmk", "version");
+            } else {
+                verify(keyClient).getKey("cmk");
+            }
         }
     }
 
