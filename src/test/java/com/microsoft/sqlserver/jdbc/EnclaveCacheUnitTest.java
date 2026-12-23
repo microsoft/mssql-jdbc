@@ -28,6 +28,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.text.MessageFormat;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -84,6 +85,8 @@ public class EnclaveCacheUnitTest {
     private static final String UNTRUSTED_PATH = "https://untrusted.invalid/keys/cmk/version";
 
     private final AtomicInteger decryptCalls = new AtomicInteger();
+    private List<String> trustedEndpoints;
+    private List<String> originalTrustedEndpoints;
 
     private final SQLServerColumnEncryptionKeyStoreProvider provider = new SQLServerColumnEncryptionKeyStoreProvider() {
         private String name = PROVIDER_NAME;
@@ -116,7 +119,8 @@ public class EnclaveCacheUnitTest {
     };
 
     @BeforeEach
-    public void registerProvider() throws SQLServerException {
+    public void registerProvider() throws ReflectiveOperationException, SQLServerException {
+        isolateTrustedEndpoints();
         // Each test starts with a clean global registration. unregister is a no-op if nothing is registered.
         SQLServerConnection.unregisterColumnEncryptionKeyStoreProviders();
         SQLServerConnection
@@ -126,7 +130,31 @@ public class EnclaveCacheUnitTest {
 
     @AfterEach
     public void unregisterProvider() throws SQLServerException {
-        SQLServerConnection.unregisterColumnEncryptionKeyStoreProviders();
+        try {
+            SQLServerConnection.unregisterColumnEncryptionKeyStoreProviders();
+        } finally {
+            if (null != originalTrustedEndpoints) {
+                trustedEndpoints.clear();
+                trustedEndpoints.addAll(originalTrustedEndpoints);
+            }
+        }
+    }
+
+    /**
+     * Use deterministic endpoint configuration even when mssql-jdbc.properties replaces the Azure defaults.
+     * The teardown restores the exact original entries, including their order and spelling.
+     */
+    @SuppressWarnings("unchecked")
+    private void isolateTrustedEndpoints() throws ReflectiveOperationException {
+        Field field = SQLServerColumnEncryptionAzureKeyVaultProvider.class.getDeclaredField("akvTrustedEndpoints");
+        field.setAccessible(true);
+        trustedEndpoints = (List<String>) field.get(null);
+        originalTrustedEndpoints = new ArrayList<>(trustedEndpoints);
+        trustedEndpoints.clear();
+        trustedEndpoints.addAll(Arrays.asList("vault.azure.net", "vault.azure.cn", "vault.usgovcloudapi.net",
+                "vault.microsoftazure.de", "vault.sovcloud-api.fr", "vault.sovcloud-api.de", "managedhsm.azure.net",
+                "managedhsm.azure.cn", "managedhsm.usgovcloudapi.net", "managedhsm.microsoftazure.de",
+                "managedhsm.sovcloud-api.fr", "managedhsm.sovcloud-api.de"));
     }
 
     // ----------------------------------------------------------------
