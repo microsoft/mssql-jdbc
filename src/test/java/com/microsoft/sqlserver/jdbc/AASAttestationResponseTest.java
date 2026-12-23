@@ -9,18 +9,26 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.lang.reflect.Field;
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.net.HttpURLConnection;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URL;
+import java.net.URLConnection;
+import java.net.URLStreamHandler;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -34,6 +42,10 @@ import java.time.Instant;
 import java.util.Base64;
 import java.util.Date;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.cert.X509CertificateHolder;
@@ -349,28 +361,79 @@ class AASAttestationResponseTest {
 
     @Test
     void jwksRedirectIsNotFollowed() throws Exception {
-        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            Thread responder = respondOnce(server, "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/keys\r\n"
-                    + "Content-Length: 0\r\nConnection: close\r\n\r\n");
-
-            IOException error = assertThrows(IOException.class,
-                    () -> AASAttestationResponse.readJwks(localUrl(server)));
-            assertEquals(new MessageFormat(SQLServerResource.getResource("R_AasJwksResponseError"))
-                    .format(new Object[] {302}), error.getMessage());
-            responder.join(5000);
-        }
+        IOException error = assertThrows(IOException.class,
+                () -> exchange("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/keys\r\n"
+                        + "Content-Length: 0\r\nConnection: close\r\n\r\n", false));
+        assertEquals(
+                new MessageFormat(SQLServerResource.getResource("R_AasJwksResponseError")).format(new Object[] {302}),
+                error.getMessage());
     }
 
     @Test
-    void jwksResponseIsRead() throws Exception {
-        String body = "{\"keys\":[]}";
-        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            Thread responder = respondOnce(server, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
-                    + "Content-Length: " + body.length() + "\r\nConnection: close\r\n\r\n" + body);
+    void metadataRedirectIsNotFollowed() throws Exception {
+        IOException error = assertThrows(IOException.class,
+                () -> exchange("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/metadata\r\n"
+                        + "Content-Length: 0\r\nConnection: close\r\n\r\n", true));
+        assertEquals(new MessageFormat(SQLServerResource.getResource("R_AasMetadataResponseError"))
+                .format(new Object[] {302}), error.getMessage());
+    }
 
-            assertEquals(body, AASAttestationResponse.readJwks(localUrl(server)));
-            responder.join(5000);
-        }
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void attestationResponseIsRead(boolean metadata) throws Exception {
+        String body = "{\"keys\":[]}";
+        assertEquals(body, exchange("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                + body.length() + "\r\nConnection: close\r\n\r\n" + body, metadata));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void rejectedResponseDisconnects(boolean metadata) throws Exception {
+        HttpURLConnection connection = mock(HttpURLConnection.class);
+        when(connection.getResponseCode()).thenReturn(500);
+        URL url = connectionUrl(connection);
+
+        assertThrows(IOException.class, () -> readDocument(url, metadata));
+        verify(connection).setInstanceFollowRedirects(false);
+        verify(connection).disconnect();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void successfulResponseClosesStreamAndDisconnects(boolean metadata) throws Exception {
+        HttpURLConnection connection = mock(HttpURLConnection.class);
+        InputStream stream = mock(InputStream.class);
+        when(connection.getResponseCode()).thenReturn(200);
+        when(connection.getInputStream()).thenReturn(stream);
+        when(stream.read(any(byte[].class))).thenReturn(-1);
+
+        assertEquals("", readDocument(connectionUrl(connection), metadata));
+        verify(stream).close();
+        verify(connection).disconnect();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void failedResponseReadClosesStreamAndDisconnects(boolean metadata) throws Exception {
+        HttpURLConnection connection = mock(HttpURLConnection.class);
+        InputStream stream = mock(InputStream.class);
+        when(connection.getResponseCode()).thenReturn(200);
+        when(connection.getInputStream()).thenReturn(stream);
+        when(stream.read(any(byte[].class))).thenThrow(new IOException("read failed"));
+
+        assertThrows(IOException.class, () -> readDocument(connectionUrl(connection), metadata));
+        verify(stream).close();
+        verify(connection).disconnect();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void responseCodeFailureDisconnects(boolean metadata) throws Exception {
+        HttpURLConnection connection = mock(HttpURLConnection.class);
+        when(connection.getResponseCode()).thenThrow(new IOException("response failed"));
+
+        assertThrows(IOException.class, () -> readDocument(connectionUrl(connection), metadata));
+        verify(connection).disconnect();
     }
 
     private static void assertJwksUriError(JsonElement jwksUri) {
@@ -379,29 +442,60 @@ class AASAttestationResponseTest {
         assertEquals(SQLServerResource.getResource("R_AasJwksUriError"), exception.getMessage());
     }
 
-    private static URL localUrl(ServerSocket server) throws IOException {
-        return new URL("http", server.getInetAddress().getHostAddress(), server.getLocalPort(), "/certs");
+    private static String readDocument(URL url, boolean metadata) throws IOException {
+        return metadata ? AASAttestationResponse.readAttestationMetadata(url) : AASAttestationResponse.readJwks(url);
     }
 
-    private static Thread respondOnce(ServerSocket server, String response) {
-        Thread responder = new Thread(() -> {
-            try (Socket socket = server.accept()) {
-                BufferedReader request = new BufferedReader(
-                        new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII));
-                String line;
-                while (null != (line = request.readLine()) && !line.isEmpty()) {
-                    // Consume the request headers.
-                }
-                OutputStream out = socket.getOutputStream();
-                out.write(response.getBytes(StandardCharsets.US_ASCII));
-                out.flush();
-            } catch (IOException e) {
-                // The client-side assertions report failures.
+    private static URL connectionUrl(HttpURLConnection connection) throws IOException {
+        return new URL(null, "http://localhost/test", new URLStreamHandler() {
+            @Override
+            protected URLConnection openConnection(URL url) {
+                return connection;
             }
         });
-        responder.setDaemon(true);
-        responder.start();
-        return responder;
+    }
+
+    private static String exchange(String response, boolean metadata) throws Exception {
+        ExecutorService executor = Executors.newSingleThreadExecutor(task -> {
+            Thread thread = new Thread(task);
+            thread.setDaemon(true);
+            return thread;
+        });
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            server.setSoTimeout(3000);
+            Future<?> responder = executor.submit(() -> {
+                try (Socket socket = server.accept()) {
+                    socket.setSoTimeout(3000);
+                    BufferedReader request = new BufferedReader(
+                            new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII));
+                    String line;
+                    while (null != (line = request.readLine()) && !line.isEmpty()) {
+                        // Consume the request headers.
+                    }
+                    OutputStream out = socket.getOutputStream();
+                    out.write(response.getBytes(StandardCharsets.US_ASCII));
+                    out.flush();
+                }
+                return null;
+            });
+            URL localUrl = new URL("http", server.getInetAddress().getHostAddress(), server.getLocalPort(), "/test");
+            URL url = new URL(null, localUrl.toExternalForm(), new URLStreamHandler() {
+                @Override
+                protected URLConnection openConnection(URL requestUrl) throws IOException {
+                    URLConnection connection = localUrl.openConnection();
+                    connection.setConnectTimeout(3000);
+                    connection.setReadTimeout(3000);
+                    return connection;
+                }
+            });
+            try {
+                return readDocument(url, metadata);
+            } finally {
+                responder.get(5, TimeUnit.SECONDS);
+            }
+        } finally {
+            executor.shutdownNow();
+        }
     }
 
     @SuppressWarnings("unchecked")

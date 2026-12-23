@@ -334,8 +334,7 @@ class AASAttestationResponse extends BaseAttestationResponse {
                 // Use the attestation URL to find where our keys are
                 String authorityUrl = new URL(attestationUrl).getAuthority();
                 URL wellKnownUrl = new URL("https://" + authorityUrl + "/.well-known/openid-configuration");
-                URLConnection con = wellKnownUrl.openConnection();
-                String wellKnownUrlJson = Util.convertInputStreamToString(con.getInputStream());
+                String wellKnownUrlJson = readAttestationMetadata(wellKnownUrl);
                 JsonObject attestationJson = JsonParser.parseString(wellKnownUrlJson).getAsJsonObject();
                 // Get our Keys
                 URL jwksUrl = getTrustedJwksUrl(attestationJson.get("jwks_uri"), attestationUrl);
@@ -454,23 +453,32 @@ class AASAttestationResponse extends BaseAttestationResponse {
         throw new SQLServerException(SQLServerResource.getResource("R_AasJwksUriError"), null);
     }
 
-    /**
-     * Reads the signing keys without following redirects, which could leave the configured attestation authority.
-     */
+    static String readAttestationMetadata(URL metadataUrl) throws IOException {
+        return readAttestationDocument(metadataUrl, "R_AasMetadataResponseError", "R_AasJWTError");
+    }
+
     static String readJwks(URL jwksUrl) throws IOException {
-        URLConnection connection = jwksUrl.openConnection();
+        return readAttestationDocument(jwksUrl, "R_AasJwksResponseError", "R_AasJwksUriError");
+    }
+
+    private static String readAttestationDocument(URL url, String responseError, String uriError) throws IOException {
+        URLConnection connection = url.openConnection();
         if (!(connection instanceof HttpURLConnection)) {
-            throw new IOException(SQLServerResource.getResource("R_AasJwksUriError"));
+            throw new IOException(SQLServerResource.getResource(uriError));
         }
         HttpURLConnection httpConnection = (HttpURLConnection) connection;
-        httpConnection.setInstanceFollowRedirects(false);
-        int responseCode = httpConnection.getResponseCode();
-        if (HttpURLConnection.HTTP_OK != responseCode) {
-            MessageFormat form = new MessageFormat(SQLServerResource.getResource("R_AasJwksResponseError"));
-            throw new IOException(form.format(new Object[] {responseCode}));
-        }
-        try (InputStream in = httpConnection.getInputStream()) {
-            return Util.convertInputStreamToString(in);
+        try {
+            httpConnection.setInstanceFollowRedirects(false);
+            int responseCode = httpConnection.getResponseCode();
+            if (HttpURLConnection.HTTP_OK != responseCode) {
+                MessageFormat form = new MessageFormat(SQLServerResource.getResource(responseError));
+                throw new IOException(form.format(new Object[] {responseCode}));
+            }
+            try (InputStream in = httpConnection.getInputStream()) {
+                return Util.convertInputStreamToString(in);
+            }
+        } finally {
+            httpConnection.disconnect();
         }
     }
 
