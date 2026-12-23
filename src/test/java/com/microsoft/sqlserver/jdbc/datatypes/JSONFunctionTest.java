@@ -5,9 +5,13 @@
 
 package com.microsoft.sqlserver.jdbc.datatypes;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.mockito.Mockito.mock;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedWriter;
@@ -18,6 +22,11 @@ import java.io.FileWriter;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.Reader;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -35,15 +44,49 @@ import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.platform.runner.JUnitPlatform;
 import org.junit.runner.RunWith;
 
 import com.microsoft.sqlserver.jdbc.RandomUtil;
+import com.microsoft.sqlserver.jdbc.SQLServerConnection;
+import com.microsoft.sqlserver.jdbc.SQLServerDataSource;
 import com.microsoft.sqlserver.jdbc.TestUtils;
 import com.microsoft.sqlserver.testframework.AbstractSQLGenerator;
 import com.microsoft.sqlserver.testframework.AbstractTest;
 import com.microsoft.sqlserver.testframework.Constants;
 import com.microsoft.sqlserver.testframework.vectorJsonTest;
+
+
+// Keep packet tests independent of AbstractTest's database lifecycle.
+class JSONRpcUnitTest {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void testJsonRpcNullHasNoMaxLengthHeader(boolean output) throws Exception {
+        Class<?> writerType = Class.forName("com.microsoft.sqlserver.jdbc.TDSWriter");
+        Class<?> channelType = Class.forName("com.microsoft.sqlserver.jdbc.TDSChannel");
+        Constructor<?> constructor = writerType.getDeclaredConstructor(channelType, SQLServerConnection.class);
+        constructor.setAccessible(true);
+        Object writer = constructor.newInstance(mock(channelType), mock(SQLServerConnection.class));
+        ByteBuffer actual = ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN);
+        Field buffer = writerType.getDeclaredField("stagingBuffer");
+        buffer.setAccessible(true);
+        buffer.set(writer, actual);
+        Method write = writerType.getDeclaredMethod("writeRPCJson", String.class, String.class, boolean.class);
+        write.setAccessible(true);
+        write.invoke(writer, null, null, output);
+
+        ByteBuffer expected = ByteBuffer.allocate(11).order(ByteOrder.LITTLE_ENDIAN);
+        expected.put((byte) 0).put((byte) (output ? 1 : 0)).put((byte) 0xF4).putLong(-1L);
+        assertEquals(expected.position(), actual.position());
+        byte[] bytes = new byte[actual.position()];
+        System.arraycopy(actual.array(), 0, bytes, 0, bytes.length);
+        assertArrayEquals(expected.array(), bytes);
+    }
+}
+
 
 @RunWith(JUnitPlatform.class)
 @DisplayName("Test Json Functions")
@@ -55,9 +98,83 @@ public class JSONFunctionTest extends AbstractTest {
     public static void setupTests() throws Exception {
         setConnection();
     }
-    
+
     private static final String JSON_FILE_PATH = "large_json.json";
     private static String procedureName = RandomUtil.getIdentifier("testJsonProcedure");
+
+    @ParameterizedTest
+    @CsvSource({"prepexec,true,true", "prepexec,false,true", "prepare,true,true", "prepare,false,true",
+            "prepexec,true,false", "prepexec,false,false", "prepare,true,false", "prepare,false,false"})
+    public void testNativeJsonSetNull(String prepareMethod, boolean unicode,
+            boolean prepareOnFirstCall) throws Exception {
+        SQLServerDataSource source = new SQLServerDataSource();
+        source.setURL(connectionString);
+        source.setSendStringParametersAsUnicode(unicode);
+        try (SQLServerConnection conn = (SQLServerConnection) source.getConnection();
+                Statement setup = conn.createStatement()) {
+            conn.setPrepareMethod(prepareMethod);
+            conn.setEnablePrepareOnFirstPreparedStatementCall(prepareOnFirstCall);
+            setup.execute("CREATE TABLE #JsonNull (doc json NULL, sentinel int)");
+            try (PreparedStatement insert = conn.prepareStatement("INSERT INTO #JsonNull VALUES (?, ?)");
+                    PreparedStatement echo = conn.prepareStatement("SELECT ?, ?")) {
+                for (int i = 0; i < 3; i++) {
+                    insert.setNull(1, microsoft.sql.Types.JSON);
+                    insert.setInt(2, i);
+                    assertEquals(1, insert.executeUpdate());
+                    echo.setNull(1, microsoft.sql.Types.JSON);
+                    echo.setInt(2, i);
+                    try (ResultSet rs = echo.executeQuery()) {
+                        assertTrue(rs.next());
+                        assertEquals(microsoft.sql.Types.JSON, rs.getMetaData().getColumnType(1));
+                        assertNull(rs.getString(1));
+                        assertTrue(rs.wasNull());
+                        assertEquals(i, rs.getInt(2));
+                        assertFalse(rs.next());
+                    }
+                }
+                for (int i = 3; i < 5; i++) {
+                    insert.setNull(1, microsoft.sql.Types.JSON);
+                    insert.setInt(2, i);
+                    insert.addBatch();
+                }
+                assertArrayEquals(new int[] {1, 1}, insert.executeBatch());
+            }
+            try (ResultSet rs = setup.executeQuery("SELECT doc, sentinel FROM #JsonNull ORDER BY sentinel")) {
+                for (int i = 0; i < 5; i++) {
+                    assertTrue(rs.next());
+                    assertNull(rs.getString(1));
+                    assertTrue(rs.wasNull());
+                    assertEquals(i, rs.getInt(2));
+                }
+                assertFalse(rs.next());
+            }
+            try (ResultSet rs = setup.executeQuery("SELECT 1")) {
+                assertTrue(rs.next());
+                assertEquals(1, rs.getInt(1));
+            }
+        }
+    }
+
+    @Test
+    public void testNativeJsonNullOutputParameter() throws Exception {
+        String procedure = AbstractSQLGenerator.escapeIdentifier(RandomUtil.getIdentifier("JsonNullOutput"));
+        try (Connection conn = getConnection(); Statement stmt = conn.createStatement()) {
+            stmt.execute("CREATE PROCEDURE " + procedure + " @doc json OUTPUT, @sentinel int OUTPUT AS "
+                    + "BEGIN SET NOCOUNT ON; SET @sentinel = @sentinel + 1; END");
+            try (CallableStatement call = conn.prepareCall("{call " + procedure + "(?, ?)}")) {
+                call.registerOutParameter(1, microsoft.sql.Types.JSON);
+                call.registerOutParameter(2, java.sql.Types.INTEGER);
+                call.setNull(1, microsoft.sql.Types.JSON);
+                call.setInt(2, 41);
+                assertFalse(call.execute());
+                assertNull(call.getString(1));
+                assertTrue(call.wasNull());
+                assertEquals(42, call.getInt(2));
+            } finally {
+                TestUtils.dropProcedureIfExists(procedure, stmt);
+            }
+        }
+    }
 
     /**
      * Test ISJSON function with JSON.

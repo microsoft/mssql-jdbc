@@ -5010,10 +5010,11 @@ final class TDSWriter {
 
         writeRPCNameValType(sName, bOut, TDSType.JSON);
 
-        // PLP encoding is used for JSON values.
-        writeVMaxHeader(nValueLen, bValueNull, /* collation = */ null);
-
-        if (!bValueNull) {
+        // JSON NULL has no max-length metadata; PLP_NULL must immediately follow the type token.
+        if (bValueNull) {
+            writeLong(PLPInputStream.PLP_NULL);
+        } else {
+            writeVMaxHeader(nValueLen, false, /* collation = */ null);
             if (nValueLen > 0) {
                 writeInt(nValueLen);
                 writeString(sValue);
