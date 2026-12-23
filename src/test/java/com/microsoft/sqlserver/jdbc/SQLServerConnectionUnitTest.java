@@ -121,6 +121,10 @@ public class SQLServerConnectionUnitTest {
         verify(con).setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
     }
 
+    /*
+     * With recovery negotiated, reset must apply READ COMMITTED before the configured level so the server records the
+     * configured level for idle recovery (#3119). Without recovery, the extra READ COMMITTED round trip is skipped.
+     */
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void testPooledResetHonorsConfiguredIsolation(boolean recoveryNegotiated) throws Exception {
@@ -175,6 +179,7 @@ public class SQLServerConnectionUnitTest {
         verify(con).setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
     }
 
+    // Dedicated Synapse rejects READ COMMITTED, so reset must never apply it, even when recovery is negotiated.
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void testPooledResetHonorsExplicitIsolationOnDedicatedSynapse(boolean recoveryNegotiated) throws Exception {

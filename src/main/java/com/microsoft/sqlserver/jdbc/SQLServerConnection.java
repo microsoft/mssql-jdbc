@@ -2362,13 +2362,21 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
 
         String isolation = activeConnectionProperties
                 .getProperty(SQLServerDriverStringProperty.DEFAULT_TRANSACTION_ISOLATION.toString());
+        /*
+         * sp_reset_connection does not restore the isolation level, but it does clear the session recovery state that
+         * idle connection resiliency replays on reconnect. If the previous borrower already set the configured level,
+         * reapplying it is a no-op on the server, so no session state change is reported and recovery would fall back
+         * to READ COMMITTED. Resetting to READ COMMITTED first guarantees the configured level is a real change that
+         * the server records for recovery. The extra round trip is only needed when recovery was negotiated and the
+         * configured level differs from READ COMMITTED.
+         */
         boolean resetIsolation = null == isolation || isolation.isEmpty()
                 || (sessionRecovery.isConnectionRecoveryNegotiated() && !"READ_COMMITTED".equalsIgnoreCase(isolation));
+        // Dedicated Synapse rejects READ COMMITTED.
         if (resetIsolation && !isAzureSynapseDedicated()) {
-            // Reset preserves server isolation but clears the recovery delta. Reapplying an unchanged level
-            // is a no-op on the server, so establish READ COMMITTED before applying the configured default.
             setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
         }
+        // Applies the configured defaultTransactionIsolation, so it must run after the READ COMMITTED reset.
         setSessionProperties();
     }
 

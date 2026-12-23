@@ -110,6 +110,11 @@ public class BasicConnectionTest extends AbstractTest {
         }
     }
 
+    /*
+     * Regression test for #3119: the first borrower sets SERIALIZABLE, then the reused handle sets the same level
+     * again. After the session is killed, idle recovery must restore SERIALIZABLE instead of READ COMMITTED. Runs both
+     * with and without defaultTransactionIsolation configured.
+     */
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     public void testRecoveryPreservesIsolationOnPooledReuse(boolean configured) throws SQLException {
