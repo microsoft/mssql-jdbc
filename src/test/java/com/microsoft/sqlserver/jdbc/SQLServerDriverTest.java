@@ -289,26 +289,34 @@ public class SQLServerDriverTest extends AbstractTest {
      */    
     @Test
     public void testDriverUserAgentOS() throws SQLException {
-        System.setProperty("os.name", "Linux");
-        String userAgent = SQLServerConnection.getUserAgent();
-        assertTrue(userAgent.contains("Linux"), "User agent string must contain Linux");
+        String originalOsName = System.getProperty("os.name");
+        try {
+            System.setProperty("os.name", "Linux");
+            String userAgent = SQLServerConnection.getUserAgent();
+            assertTrue(userAgent.contains("Linux"), "User agent string must contain Linux");
 
-        System.setProperty("os.name", "Mac");
-        userAgent = SQLServerConnection.getUserAgent();
-        assertTrue(userAgent.contains("macOS"), "User agent string must contain macOS");
+            System.setProperty("os.name", "Mac");
+            userAgent = SQLServerConnection.getUserAgent();
+            assertTrue(userAgent.contains("macOS"), "User agent string must contain macOS");
 
-        System.setProperty("os.name", "FreeBSD");
-        userAgent = SQLServerConnection.getUserAgent();
-        assertTrue(userAgent.contains("FreeBSD"), "User agent string must contain FreeBSD");
+            System.setProperty("os.name", "FreeBSD");
+            userAgent = SQLServerConnection.getUserAgent();
+            assertTrue(userAgent.contains("FreeBSD"), "User agent string must contain FreeBSD");
 
-        System.setProperty("os.name", "Android");
-        userAgent = SQLServerConnection.getUserAgent();
-        assertTrue(userAgent.contains("Android"), "User agent string must contain Android");
+            System.setProperty("os.name", "Android");
+            userAgent = SQLServerConnection.getUserAgent();
+            assertTrue(userAgent.contains("Android"), "User agent string must contain Android");
 
-        System.setProperty("os.name", "Windows");
-        userAgent = SQLServerConnection.getUserAgent();
-        assertTrue(userAgent.contains("Windows"), "User agent string must contain Windows");
-
+            System.setProperty("os.name", "Windows");
+            userAgent = SQLServerConnection.getUserAgent();
+            assertTrue(userAgent.contains("Windows"), "User agent string must contain Windows");
+        } finally {
+            if (null == originalOsName) {
+                System.clearProperty("os.name");
+            } else {
+                System.setProperty("os.name", originalOsName);
+            }
+        }
     }
 
     /**

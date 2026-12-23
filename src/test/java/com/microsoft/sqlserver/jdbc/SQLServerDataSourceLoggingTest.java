@@ -244,7 +244,7 @@ public class SQLServerDataSourceLoggingTest {
     @Test
     @EnabledForJreRange(min = JRE.JAVA_9, disabledReason = "Java 8 has no module system or --limit-modules option")
     public void testDriverUrlParsingWithoutNamingModule() throws Exception {
-        String executable = System.getProperty("os.name").startsWith("Windows") ? "java.exe" : "java";
+        String executable = File.separatorChar == '\\' ? "java.exe" : "java";
         String java = Paths.get(System.getProperty("java.home"), "bin", executable).toString();
         String classPath = Paths.get(getClass().getProtectionDomain().getCodeSource().getLocation().toURI())
                 + File.pathSeparator
