@@ -133,6 +133,8 @@ SPN identifies the resource for token acquisition, not a Kerberos SPN or an appl
 
 These values reflect the server's authentication configuration. The selected authentication provider or application
 callback uses them according to its token acquisition requirements.
+The driver does not impose a fixed authority or resource allowlist, supporting customer-configured authentication
+systems. Protocol checks and the selected authentication provider's requirements still apply.
 The driver requires both STSURL and SPN to be present and nonblank in FEDAUTHINFO, even though managed identity and
 DefaultAzureCredential use only the resource and do not consume the server's STSURL.
 
