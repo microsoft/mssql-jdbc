@@ -246,10 +246,14 @@ interface ISQLServerEnclaveProvider {
                     0, false);
         }
 
+        // Each parameter must receive exactly one row, as in the non-enclave path. This is checked before the result
+        // is added to the metadata cache.
+        boolean[] received = (null != params) ? new boolean[params.length] : null;
         try (ResultSet rs2 = stmt.getResultSet()) {
             while (rs2.next() && null != params) {
                 String paramName = rs2.getString(DescribeParameterEncryptionResultSet2.PARAMETERNAME.value());
-                int paramIndex = parameterNames.indexOf(paramName);
+                int paramIndex = ParameterEncryptionMetadataValidator.recordDescribedParameter(paramName,
+                        parameterNames, received, userSql);
                 int cekOrdinal = rs2.getInt(DescribeParameterEncryptionResultSet2.COLUMNENCRYPTIONKEYORDINAL.value());
                 cekEntry = cekList.get(cekOrdinal);
 
@@ -270,6 +274,7 @@ interface ISQLServerEnclaveProvider {
                     // Decrypt the symmetric key.(This will also validate and throw if needed).
                     SQLServerSecurityUtility.decryptSymmetricKey(params[paramIndex].cryptoMeta, connection, statement);
                 } else {
+                    params[paramIndex].cryptoMeta = null;
                     if (params[paramIndex].getForceEncryption()) {
                         MessageFormat form = new MessageFormat(
                                 SQLServerException.getErrString("R_ForceEncryptionTrue_HonorAETrue_UnencryptedColumn"));
@@ -278,6 +283,11 @@ interface ISQLServerEnclaveProvider {
                     }
                 }
             }
+        }
+
+        if (null != params) {
+            ParameterEncryptionMetadataValidator.checkAllParametersDescribed(received, userSql);
+            ParameterEncryptionMetadataValidator.checkForcedParametersEncrypted(params, userSql);
         }
 
         // We only add if we're using Always Encrypted v1 / v3 AND we have something to add.
