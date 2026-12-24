@@ -26,6 +26,7 @@ import java.util.UUID;
 
 import javax.sql.PooledConnection;
 
+import com.microsoft.sqlserver.jdbc.ISQLServerConnection;
 import com.microsoft.sqlserver.jdbc.RandomUtil;
 import com.microsoft.sqlserver.jdbc.SQLServerConnection;
 import com.microsoft.sqlserver.jdbc.SQLServerConnectionPoolDataSource;
@@ -106,6 +107,40 @@ public class BasicConnectionTest extends AbstractTest {
                 assertNotEquals(previousConnectionId, con.unwrap(SQLServerConnection.class).getClientConnectionId());
                 assertTransactionIsolation(con, Connection.TRANSACTION_SERIALIZABLE);
             }
+        }
+    }
+
+    /*
+     * Regression test for #3119: the first borrower sets SERIALIZABLE, then the reused handle sets the same level
+     * again. After the session is killed, idle recovery must restore SERIALIZABLE instead of READ COMMITTED. Runs both
+     * with and without defaultTransactionIsolation configured.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testRecoveryPreservesIsolationOnPooledReuse(boolean configured) throws SQLException {
+        String url = configured ? TestUtils.addOrOverrideProperty(connectionString, "defaultTransactionIsolation",
+                "SERIALIZABLE") : TestUtils.removeProperty(connectionString, "defaultTransactionIsolation");
+        SQLServerConnectionPoolDataSource ds = new SQLServerConnectionPoolDataSource();
+        ds.setURL(TestUtils.addOrOverrideProperty(url, "connectRetryCount", "1"));
+        PooledConnection pooled = ds.getPooledConnection();
+        try {
+            try (Connection first = pooled.getConnection()) {
+                first.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
+                assertTransactionIsolation(first, Connection.TRANSACTION_SERIALIZABLE);
+            }
+            try (Connection reused = pooled.getConnection()) {
+                reused.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
+                assertTransactionIsolation(reused, Connection.TRANSACTION_SERIALIZABLE);
+                ISQLServerConnection physicalHandle = reused.unwrap(ISQLServerConnection.class);
+                UUID previousConnectionId = physicalHandle.getClientConnectionId();
+                ResiliencyUtils.minimizeIdleNetworkTracker(reused);
+                ResiliencyUtils.killConnection(reused, connectionString, 0);
+                assertEquals(1, readInt(reused, "SELECT 1"));
+                assertNotEquals(previousConnectionId, physicalHandle.getClientConnectionId());
+                assertTransactionIsolation(reused, Connection.TRANSACTION_SERIALIZABLE);
+            }
+        } finally {
+            pooled.close();
         }
     }
 
