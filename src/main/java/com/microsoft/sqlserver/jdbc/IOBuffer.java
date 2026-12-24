@@ -1705,6 +1705,7 @@ final class TDSChannel implements Serializable {
         SSLHandhsakeState handshakeState = SSLHandhsakeState.SSL_HANDHSAKE_NOT_STARTED;
 
         boolean isFips = false;
+        boolean validateFipsHostName = false;
         String trustStoreType = null;
         String sslProtocol = null;
 
@@ -1866,6 +1867,11 @@ final class TDSChannel implements Serializable {
                             tm = new TrustManager[] {
                                     new HostNameOverrideX509TrustManager(this, (X509TrustManager) tm[0], host)};
                         }
+                    } else {
+                        // FIPS providers (e.g. SunJSSE in FIPS mode) reject non-provider TrustManagers, so the
+                        // native TrustManager is kept for chain validation and the server name is validated
+                        // after the handshake instead, before any application data is sent.
+                        validateFipsHostName = true;
                     }
                 }
             } // end if (!con.trustServerCertificate())
@@ -1917,6 +1923,10 @@ final class TDSChannel implements Serializable {
             // TLS 1.2 intermittent exception may happen here.
             handshakeState = SSLHandhsakeState.SSL_HANDHSAKE_STARTED;
             sslSocket.startHandshake();
+
+            if (validateFipsHostName) {
+                validateFipsServerName(StringUtils.isEmpty(hostNameInCertificate) ? host : hostNameInCertificate);
+            }
 
             if (isTDS8) {
                 String negotiatedProtocol = sslSocket.getApplicationProtocol();
@@ -2111,6 +2121,37 @@ final class TDSChannel implements Serializable {
         } catch (NoSuchMethodException e) {
             return null;
         }
+    }
+
+    /**
+     * Validates the server name in the peer certificate of the established TLS session. Used in FIPS mode, where the
+     * provider's native TrustManager cannot be wrapped with {@link HostNameOverrideX509TrustManager}. Must be called
+     * after the handshake and before any application data (e.g. Login7) is sent.
+     *
+     * @param expectedHostName
+     *        the server name expected in the certificate (hostNameInCertificate or the host)
+     * @throws IOException
+     *         if the peer certificate cannot be retrieved
+     * @throws java.security.cert.CertificateException
+     *         if the certificate does not match the expected server name
+     */
+    private void validateFipsServerName(String expectedHostName)
+            throws IOException, java.security.cert.CertificateException {
+        if (logger.isLoggable(Level.FINER)) {
+            logger.finer(toString() + " Validating server name in certificate for FIPS mode");
+        }
+
+        java.security.cert.Certificate[] peerCertificates = sslSocket.getSession().getPeerCertificates();
+        if (null == peerCertificates || 0 == peerCertificates.length
+                || !(peerCertificates[0] instanceof java.security.cert.X509Certificate)) {
+            MessageFormat form = new MessageFormat(SQLServerException.getErrString("R_certNameFailed"));
+            throw new java.security.cert.CertificateException(form.format(new Object[] {expectedHostName, ""}));
+        }
+
+        // Lowercase to match HostNameOverrideX509TrustManager; certificate names are lowercased during validation.
+        SQLServerCertificateUtils.validateServerNameInCertificate(
+                (java.security.cert.X509Certificate) peerCertificates[0],
+                expectedHostName.toLowerCase(Locale.ENGLISH));
     }
 
     /**
