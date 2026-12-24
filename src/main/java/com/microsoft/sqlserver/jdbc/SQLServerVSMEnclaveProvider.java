@@ -279,7 +279,11 @@ class VSMAttestationResponse extends BaseAttestationResponse {
         response.get(healthReportCertificate);
         response.get(enclaveReportPackage);
 
+        // Session info size counts the bytes that follow it: session ID, DH sizes, DH key and DH signature.
         this.sessionInfoSize = response.getInt();
+        if (sessionInfoSize != response.remaining()) {
+            throwInvalidResponseLength();
+        }
         response.get(sessionID);
         this.dhpkSize = response.getInt();
         this.dhpkSsize = response.getInt();

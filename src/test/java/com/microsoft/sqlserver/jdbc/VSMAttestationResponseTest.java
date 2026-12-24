@@ -214,6 +214,20 @@ class VSMAttestationResponseTest {
     }
 
     @Test
+    // The declared session info size must match the session bytes that follow it.
+    void mismatchedSessionInfoSizeIsRejected() {
+        byte[] response = EnclavePackageTest.getHealthReportCertificate();
+        int sessionOffset = sessionInfoOffset(response);
+        int sessionInfoSize = ByteBuffer.wrap(response).order(ByteOrder.LITTLE_ENDIAN).getInt(sessionOffset);
+
+        for (int mismatchedSize : new int[] {sessionInfoSize - 1, sessionInfoSize + 1}) {
+            byte[] modified = response.clone();
+            ByteBuffer.wrap(modified).order(ByteOrder.LITTLE_ENDIAN).putInt(sessionOffset, mismatchedSize);
+            assertInvalidResponseLength(modified);
+        }
+    }
+
+    @Test
     // Cached AE v3 metadata must not let a rejected report establish a session on the next attempt.
     void rejectedReportRequiresFreshAttestationOnMetadataCacheRetry() throws Exception {
         try (RetryFixture fixture = new RetryFixture()) {
@@ -292,9 +306,10 @@ class VSMAttestationResponseTest {
         reportPackage.putInt(packageSize).putInt(1).putInt(1).putInt(signedStatement.length).putInt(signature.length)
                 .putInt(0).put(signedStatement).put(signature);
 
+        // Match the captured SQL Server layout: totalSize excludes its own field and the session section.
+        int totalSize = 12 + ENCLAVE_PUBLIC_KEY.length + healthCertificate.length + packageSize;
         int sessionInfoSize = 16;
-        int totalSize = 16 + ENCLAVE_PUBLIC_KEY.length + healthCertificate.length + packageSize + sessionInfoSize + 4;
-        ByteBuffer response = ByteBuffer.allocate(totalSize).order(ByteOrder.LITTLE_ENDIAN);
+        ByteBuffer response = ByteBuffer.allocate(4 + totalSize + 4 + sessionInfoSize).order(ByteOrder.LITTLE_ENDIAN);
         response.putInt(totalSize).putInt(ENCLAVE_PUBLIC_KEY.length).putInt(healthCertificate.length)
                 .putInt(packageSize).put(ENCLAVE_PUBLIC_KEY).put(healthCertificate).put(reportPackage.array())
                 .putInt(sessionInfoSize).putLong(0).putInt(0).putInt(0);
@@ -419,10 +434,10 @@ class VSMAttestationResponseTest {
                 .put(coordinate(dhPublicKey.getW().getAffineY())).array();
         byte[] dhSignature = sign(dhKey, enclaveRsa);
 
+        // Match the captured SQL Server layout: totalSize excludes its own field and the session section.
+        int totalSize = 12 + enclavePublicKey.length + healthCertificate.length + packageSize;
         int sessionInfoSize = 16 + dhKey.length + dhSignature.length;
-        int totalSize = 16 + enclavePublicKey.length + healthCertificate.length + packageSize + 4 + 8 + 4 + 4
-                + dhKey.length + dhSignature.length;
-        ByteBuffer response = ByteBuffer.allocate(totalSize).order(ByteOrder.LITTLE_ENDIAN);
+        ByteBuffer response = ByteBuffer.allocate(4 + totalSize + 4 + sessionInfoSize).order(ByteOrder.LITTLE_ENDIAN);
         response.putInt(totalSize).putInt(enclavePublicKey.length).putInt(healthCertificate.length)
                 .putInt(packageSize).put(enclavePublicKey).put(healthCertificate).put(reportPackage.array())
                 .putInt(sessionInfoSize).putLong(1).putInt(dhKey.length).putInt(dhSignature.length).put(dhKey)
