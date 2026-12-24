@@ -255,37 +255,43 @@ class VSMAttestationResponse extends BaseAttestationResponse {
          * DH Public Key - dhpkSize bytes
          * DH Public Key Signature - dhpkSsize bytes
          */
-        ByteBuffer response = (null != b) ? ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN) : null;
-        if (null != response) {
-            this.totalSize = response.getInt();
-            this.identitySize = response.getInt();
-            int healthReportSize = response.getInt();
-            int enclaveReportSize = response.getInt();
+        if (null == b || b.length < 4 * Integer.BYTES) {
+            throwInvalidResponseLength();
+        }
+        ByteBuffer response = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN);
+        this.totalSize = response.getInt();
+        this.identitySize = response.getInt();
+        int healthReportSize = response.getInt();
+        int enclaveReportSize = response.getInt();
 
-            enclavePK = new byte[identitySize];
-            healthReportCertificate = new byte[healthReportSize];
-            enclaveReportPackage = new byte[enclaveReportSize];
-
-            response.get(enclavePK, 0, identitySize);
-            response.get(healthReportCertificate, 0, healthReportSize);
-            response.get(enclaveReportPackage, 0, enclaveReportSize);
-
-            this.sessionInfoSize = response.getInt();
-            response.get(sessionID, 0, 8);
-            this.dhpkSize = response.getInt();
-            this.dhpkSsize = response.getInt();
-
-            dhPublicKey = new byte[dhpkSize];
-            publicKeySig = new byte[dhpkSsize];
-
-            response.get(dhPublicKey, 0, dhpkSize);
-            response.get(publicKeySig, 0, dhpkSsize);
+        // The declared total size can exclude session info. Use the buffer length to bound reads and allocations.
+        int sessionHeaderSize = 3 * Integer.BYTES + sessionID.length;
+        long responseFieldsSize = (long) identitySize + healthReportSize + enclaveReportSize;
+        if (identitySize < 0 || healthReportSize < 0 || enclaveReportSize < 0
+                || responseFieldsSize + sessionHeaderSize > response.remaining()) {
+            throwInvalidResponseLength();
         }
 
-        if (null == response || 0 != response.remaining()) {
-            SQLServerException.makeFromDriverError(null, this,
-                    SQLServerResource.getResource("R_EnclaveResponseLengthError"), "0", false);
+        enclavePK = new byte[identitySize];
+        healthReportCertificate = new byte[healthReportSize];
+        enclaveReportPackage = new byte[enclaveReportSize];
+        response.get(enclavePK);
+        response.get(healthReportCertificate);
+        response.get(enclaveReportPackage);
+
+        this.sessionInfoSize = response.getInt();
+        response.get(sessionID);
+        this.dhpkSize = response.getInt();
+        this.dhpkSsize = response.getInt();
+        if (dhpkSize < 0 || dhpkSsize < 0 || (long) dhpkSize + dhpkSsize != response.remaining()) {
+            throwInvalidResponseLength();
         }
+
+        dhPublicKey = new byte[dhpkSize];
+        publicKeySig = new byte[dhpkSsize];
+        response.get(dhPublicKey);
+        response.get(publicKeySig);
+
         // Create a X.509 certificate from the bytes
         try {
             CertificateFactory cf = CertificateFactory.getInstance("X.509");
@@ -295,6 +301,11 @@ class VSMAttestationResponse extends BaseAttestationResponse {
             Object[] msgArgs = {ce.getLocalizedMessage()};
             SQLServerException.makeFromDriverError(null, null, form.format(msgArgs), null, true, ce);
         }
+    }
+
+    private void throwInvalidResponseLength() throws SQLServerException {
+        SQLServerException.makeFromDriverError(null, this, SQLServerResource.getResource("R_EnclaveResponseLengthError"),
+                "0", false);
     }
 
     @SuppressWarnings("unchecked")

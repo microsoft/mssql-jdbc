@@ -178,6 +178,42 @@ class VSMAttestationResponseTest {
     }
 
     @Test
+    // Both fixed headers must be present before the parser reads their fields.
+    void truncatedResponseHeadersAreRejected() {
+        byte[] response = EnclavePackageTest.getHealthReportCertificate();
+        int sessionOffset = sessionInfoOffset(response);
+
+        assertInvalidResponseLength(Arrays.copyOf(response, 15));
+        assertInvalidResponseLength(Arrays.copyOf(response, sessionOffset + 19));
+    }
+
+    @Test
+    // Declared field sizes must fit in the response before the parser allocates arrays.
+    void invalidResponseFieldLengthsAreRejected() {
+        byte[] response = EnclavePackageTest.getHealthReportCertificate();
+        int sessionOffset = sessionInfoOffset(response);
+        int[] lengthOffsets = {4, 8, 12, sessionOffset + 12, sessionOffset + 16};
+
+        for (int offset : lengthOffsets) {
+            byte[] modified = response.clone();
+            ByteBuffer lengths = ByteBuffer.wrap(modified).order(ByteOrder.LITTLE_ENDIAN);
+            lengths.putInt(offset, -1);
+            assertInvalidResponseLength(modified);
+            lengths.putInt(offset, response.length);
+            assertInvalidResponseLength(modified);
+        }
+    }
+
+    @Test
+    // The session key and signature must consume the entire remaining payload.
+    void missingOrExtraSessionPayloadBytesAreRejected() {
+        byte[] response = EnclavePackageTest.getHealthReportCertificate();
+
+        assertInvalidResponseLength(Arrays.copyOf(response, response.length - 1));
+        assertInvalidResponseLength(Arrays.copyOf(response, response.length + 1));
+    }
+
+    @Test
     // Cached AE v3 metadata must not let a rejected report establish a session on the next attempt.
     void rejectedReportRequiresFreshAttestationOnMetadataCacheRetry() throws Exception {
         try (RetryFixture fixture = new RetryFixture()) {
@@ -197,6 +233,17 @@ class VSMAttestationResponseTest {
             fixture.assertEstablishedSession();
             fixture.assertNoPendingResponse();
         }
+    }
+
+    private static int sessionInfoOffset(byte[] response) {
+        ByteBuffer header = ByteBuffer.wrap(response).order(ByteOrder.LITTLE_ENDIAN);
+        return 16 + header.getInt(4) + header.getInt(8) + header.getInt(12);
+    }
+
+    private static void assertInvalidResponseLength(byte[] response) {
+        SQLServerException exception = assertThrows(SQLServerException.class,
+                () -> new VSMAttestationResponse(response));
+        assertEquals(SQLServerResource.getResource("R_EnclaveResponseLengthError"), exception.getMessage());
     }
 
     private static void assertRejected(VSMAttestationResponse response, String expectedErrorKey) {
