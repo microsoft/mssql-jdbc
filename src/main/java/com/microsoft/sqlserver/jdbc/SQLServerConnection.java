@@ -6432,7 +6432,9 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
             boolean fedAuthRequiredPreLoginResponse) {
         /*
          * Explicit Microsoft Entra authentication modes use federated authentication regardless of the server's
-         * FEDAUTHREQUIRED response. Integrated authentication remains conditional because it can use SSPI instead.
+         * FEDAUTHREQUIRED response, so their user and password values are never written into the SQL login fields.
+         * ActiveDirectoryIntegrated keeps the existing server-driven behavior: it does not accept a user or password,
+         * so skipping federated authentication cannot expose application credentials.
          */
         return authenticationString.equalsIgnoreCase(SqlAuthentication.ACTIVE_DIRECTORY_PASSWORD.toString())
                 || authenticationString.equalsIgnoreCase(SqlAuthentication.ACTIVE_DIRECTORY_MANAGED_IDENTITY.toString())
