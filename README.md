@@ -125,6 +125,19 @@ mvn dependency:tree
 ### Azure Key Vault and Azure Active Directory Authentication Dependencies
 Projects that require either of the two features need to explicitly declare the dependency in their pom file.
 
+For federated authentication flows that request server metadata to acquire a token, SQL Server supplies a security
+token service URL (STSURL) and a target resource identifier (SPN) in FEDAUTHINFO. A pre-acquired `accessToken` is
+sent in the login exchange without requesting FEDAUTHINFO. The driver uses metadata according to the selected flow and
+passes it unchanged to application access-token callbacks. STSURL identifies the authentication authority;
+SPN identifies the resource for token acquisition, not a Kerberos SPN or an application's service-principal client ID.
+
+These values reflect the server's authentication configuration. The selected authentication provider or application
+callback uses them according to its token acquisition requirements.
+The driver does not impose a fixed authority or resource allowlist, supporting customer-configured authentication
+systems. Protocol checks and the selected authentication provider's requirements still apply.
+The driver requires both STSURL and SPN to be present and nonblank in FEDAUTHINFO, even though managed identity and
+DefaultAzureCredential use only the resource and do not consume the server's STSURL.
+
 ***For Example:*** If you are using *Azure Active Directory Authentication feature* then you need to declare the *azure-identity* dependency in your project's POM file. Please see the following snippet: 
 
 ```xml
