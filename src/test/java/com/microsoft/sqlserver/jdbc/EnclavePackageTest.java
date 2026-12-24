@@ -179,6 +179,13 @@ public class EnclavePackageTest extends AbstractTest {
             -90, -67, 111, -82, -94, 96, -68, -79, -3, -51, -108, 41, 112, -89, 22, -92, 88, 37, 66, 20, 93, 111, 102,
             -69, -20, -47, -43, -24, 82, -41, 12, -58, 53, 68, -76, -94, -116, 75, 14, 24, -43, 73, -78, -87, 21};
 
+    /*
+     * Shares a copy of the captured SQL Server response with standalone attestation tests.
+     */
+    static byte[] getHealthReportCertificate() {
+        return healthReportCertificate.clone();
+    }
+
     @Parameters
     public static String[][] enclaveParams() throws Exception {
         setup();
