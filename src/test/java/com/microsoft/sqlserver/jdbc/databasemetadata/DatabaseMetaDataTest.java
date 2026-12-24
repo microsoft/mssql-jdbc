@@ -12,6 +12,11 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import java.io.BufferedInputStream;
 import java.io.File;
@@ -41,6 +46,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.jar.Attributes;
 import java.util.jar.Manifest;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -50,16 +56,21 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.platform.runner.JUnitPlatform;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
 
 import com.microsoft.sqlserver.jdbc.RandomUtil;
 import com.microsoft.sqlserver.jdbc.SQLServerConnection;
 import com.microsoft.sqlserver.jdbc.SQLServerDataSource;
 import com.microsoft.sqlserver.jdbc.SQLServerDatabaseMetaData;
 import com.microsoft.sqlserver.jdbc.SQLServerException;
+import com.microsoft.sqlserver.jdbc.SQLServerPreparedStatement;
+import com.microsoft.sqlserver.jdbc.SQLServerResultSet;
 import com.microsoft.sqlserver.jdbc.StringUtils;
 import com.microsoft.sqlserver.jdbc.TestResource;
 import com.microsoft.sqlserver.jdbc.TestUtils;
@@ -2397,6 +2408,127 @@ public class DatabaseMetaDataTest extends AbstractTest {
         } catch (Exception e) {
             fail("Unable to read sp_columns_170 support: " + e.getMessage());
             return null;
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("indexInfoXmlQueryCases")
+    public void testIndexInfoSupplementIncludesXmlIndexes(String path, boolean unique) throws Exception {
+        SQLServerConnection connection = mock(SQLServerConnection.class);
+        SQLServerPreparedStatement storedProcedure = mock(SQLServerPreparedStatement.class);
+        SQLServerPreparedStatement statement = mock(SQLServerPreparedStatement.class);
+        boolean azureDW = !"regular".equals(path);
+        // The server detection method is package-private; keep all regression tests in this metadata test class.
+        java.lang.reflect.Method isAzureDW = SQLServerConnection.class.getDeclaredMethod("isAzureDW");
+        isAzureDW.setAccessible(true);
+        when((Boolean) isAzureDW.invoke(connection)).thenReturn(azureDW);
+        if (azureDW) {
+            when(connection.prepareStatement(anyString())).thenReturn(storedProcedure, statement);
+            if ("azureFallback".equals(path)) {
+                when(storedProcedure.executeQuery()).thenThrow(new SQLException("Stored procedure failed"));
+            } else {
+                when(storedProcedure.executeQuery()).thenReturn(mock(SQLServerResultSet.class));
+            }
+        } else {
+            when(connection.prepareStatement(anyString())).thenReturn(statement);
+        }
+        when(statement.executeQuery()).thenReturn(mock(SQLServerResultSet.class));
+
+        new SQLServerDatabaseMetaData(connection).getIndexInfo(null, "dbo", "t1", unique, false);
+
+        ArgumentCaptor<String> query = ArgumentCaptor.forClass(String.class);
+        verify(connection, times(azureDW ? 2 : 1)).prepareStatement(query.capture());
+        assertTrue(query.getValue().contains("i.type IN (3, 5, 6)"),
+                "The supplement must include XML and columnstore indexes, but not rowstore INCLUDE columns");
+        assertFalse(query.getValue().contains("(? = 'N' OR i.is_unique = 1)"),
+                "Supplemental queries must preserve existing unique-filter behavior");
+        assertTrue(query.getValue().contains("ic.index_column_id"));
+        assertEquals(azureDW ? 2L : 8L, query.getValue().chars().filter(c -> c == '?').count());
+    }
+
+    static Stream<Arguments> indexInfoXmlQueryCases() {
+        return Stream.of("regular", "azureCombined", "azureFallback")
+                .flatMap(path -> Stream.of(Arguments.of(path, false), Arguments.of(path, true)));
+    }
+
+    static Stream<Arguments> xmlIndexInfoOptions() {
+        return Stream.of(false, true).flatMap(unique -> Stream.of(false, true).flatMap(approximate -> Stream
+                .of(Arguments.of(unique, approximate, false), Arguments.of(unique, approximate, true))));
+    }
+
+    @Tag(Constants.xAzureSQLDW)
+    @ParameterizedTest
+    @MethodSource("xmlIndexInfoOptions")
+    public void testGetIndexInfoReturnsXmlIndexes(boolean unique, boolean approximate,
+            boolean explicitCatalog) throws SQLException {
+        String table = RandomUtil.getIdentifier("XmlIndexMetadata");
+        String escapedTable = AbstractSQLGenerator.escapeIdentifier(table);
+        String qualifiedTable = "[dbo]." + escapedTable;
+        Set<String> expectedXmlIndexes = new HashSet<>();
+        expectedXmlIndexes.add("IX_XML_PRIMARY");
+        expectedXmlIndexes.add("IX_XML_PATH");
+        expectedXmlIndexes.add("IX_XML_VALUE");
+        expectedXmlIndexes.add("IX_XML_PROPERTY");
+
+        try (Connection con = getConnection(); Statement stmt = con.createStatement()) {
+            try {
+                stmt.execute("SET ANSI_NULLS ON; SET ANSI_PADDING ON; SET ANSI_WARNINGS ON; "
+                        + "SET ARITHABORT ON; SET CONCAT_NULL_YIELDS_NULL ON; SET QUOTED_IDENTIFIER ON; "
+                        + "SET NUMERIC_ROUNDABORT OFF;");
+                stmt.execute("CREATE TABLE " + qualifiedTable
+                        + " (id INT NOT NULL PRIMARY KEY CLUSTERED, payload XML NOT NULL, "
+                        + "key_col INT NOT NULL, included_col NVARCHAR(100))");
+                stmt.execute("CREATE NONCLUSTERED INDEX IX_INCLUDE ON " + qualifiedTable
+                        + " (key_col) INCLUDE (included_col)");
+                stmt.execute("CREATE NONCLUSTERED COLUMNSTORE INDEX IX_COLUMNSTORE ON " + qualifiedTable
+                        + " (key_col, included_col)");
+                stmt.execute("CREATE PRIMARY XML INDEX IX_XML_PRIMARY ON " + qualifiedTable + " (payload)");
+                for (String type : new String[] {"PATH", "VALUE", "PROPERTY"}) {
+                    stmt.execute("CREATE XML INDEX IX_XML_" + type + " ON " + qualifiedTable
+                            + " (payload) USING XML INDEX IX_XML_PRIMARY FOR " + type);
+                }
+                stmt.execute(
+                        "INSERT INTO " + qualifiedTable + " VALUES (1, '<root><value>1</value></root>', 1, N'test')");
+
+                Set<String> actualXmlIndexes = new HashSet<>();
+                boolean foundPrimaryKey = false;
+                boolean foundRowstoreKey = false;
+                Set<String> columnstoreColumns = new HashSet<>();
+                DatabaseMetaData metadata = con.getMetaData();
+                try (ResultSet rs = metadata.getIndexInfo(explicitCatalog ? con.getCatalog() : null, "dbo", table,
+                        unique, approximate)) {
+                    assertEquals(13, rs.getMetaData().getColumnCount());
+                    while (rs.next()) {
+                        String indexName = rs.getString("INDEX_NAME");
+                        if (expectedXmlIndexes.contains(indexName)) {
+                            assertTrue(actualXmlIndexes.add(indexName), "XML index metadata must not be duplicated");
+                            assertEquals(DatabaseMetaData.tableIndexOther, rs.getShort("TYPE"));
+                            assertEquals("payload", rs.getString("COLUMN_NAME"));
+                            assertEquals(1, rs.getShort("ORDINAL_POSITION"));
+                            assertTrue(rs.getBoolean("NON_UNIQUE"));
+                            assertEquals(table, rs.getString("TABLE_NAME"));
+                            assertEquals("dbo", rs.getString("TABLE_SCHEM"));
+                            assertEquals(con.getCatalog(), rs.getString("TABLE_CAT"));
+                        } else if ("IX_INCLUDE".equals(indexName)) {
+                            assertEquals("key_col", rs.getString("COLUMN_NAME"));
+                            assertEquals(1, rs.getShort("ORDINAL_POSITION"));
+                            foundRowstoreKey = true;
+                        } else if ("IX_COLUMNSTORE".equals(indexName)) {
+                            assertTrue(columnstoreColumns.add(rs.getString("COLUMN_NAME")));
+                            assertTrue(rs.getShort("ORDINAL_POSITION") > 0);
+                        } else if (DatabaseMetaData.tableIndexClustered == rs.getShort("TYPE")) {
+                            assertEquals("id", rs.getString("COLUMN_NAME"));
+                            foundPrimaryKey = true;
+                        }
+                    }
+                }
+                assertTrue(foundPrimaryKey, "The clustered primary key must still be returned");
+                assertEquals(!unique, foundRowstoreKey);
+                assertEquals(2, columnstoreColumns.size());
+                assertEquals(expectedXmlIndexes, actualXmlIndexes);
+            } finally {
+                TestUtils.dropTableIfExists(qualifiedTable, stmt);
+            }
         }
     }
 
