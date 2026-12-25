@@ -1329,6 +1329,19 @@ public class SQLServerDataSource
     }
 
     @Override
+    public String getEnclaveAttestationSigningCertificate() {
+        return getStringProperty(connectionProps,
+                SQLServerDriverStringProperty.ENCLAVE_ATTESTATION_SIGNING_CERTIFICATE.toString(),
+                SQLServerDriverStringProperty.ENCLAVE_ATTESTATION_SIGNING_CERTIFICATE.getDefaultValue());
+    }
+
+    @Override
+    public void setEnclaveAttestationSigningCertificate(String certificatePath) {
+        setStringProperty(connectionProps,
+                SQLServerDriverStringProperty.ENCLAVE_ATTESTATION_SIGNING_CERTIFICATE.toString(), certificatePath);
+    }
+
+    @Override
     public String getClientCertificate() {
         return getStringProperty(connectionProps, SQLServerDriverStringProperty.CLIENT_CERTIFICATE.toString(),
                 SQLServerDriverStringProperty.CLIENT_CERTIFICATE.getDefaultValue());
