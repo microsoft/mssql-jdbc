@@ -11,6 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -119,6 +120,39 @@ public class ForceEncryptionEnforcementTest {
         Parameter[] params = {new Parameter(true), forcedParameter()};
         new SQLServerNoneEnclaveProvider().processSDPEv1(SQL, "@P0 int, @P1 nvarchar(11)", params,
                 names("@P0", "@P1"), conn, sqlStmt, prepStmt, rs1, new ArrayList<>());
+    }
+
+    /** ATTACK 4: a batch with a forced parameter must not use bulk copy, which ignores Force Encryption. */
+    @Test
+    public void batchWithForcedParameterIsDetected() {
+        ArrayList<Parameter[]> batch = new ArrayList<>();
+        batch.add(new Parameter[] {new Parameter(true), new Parameter(true)});
+        assertFalse(ParameterEncryptionMetadataValidator.hasForcedParameter(batch));
+        batch.add(new Parameter[] {new Parameter(true), forcedParameter()});
+        assertTrue(ParameterEncryptionMetadataValidator.hasForcedParameter(batch));
+        assertFalse(ParameterEncryptionMetadataValidator.hasForcedParameter(null));
+    }
+
+    /**
+     * Direct execution: a parameter with Force Encryption set, or with encryption metadata, must not be inlined as a
+     * plaintext literal. It is rejected before anything is sent, so the statement falls back to RPC.
+     */
+    @Test
+    public void directSqlRejectsAlwaysEncryptedParameters() throws SQLServerException {
+        SQLServerPreparedStatement stmt = mock(SQLServerPreparedStatement.class);
+        doCallRealMethod().when(stmt).replaceParameterMarkersWithValues(any(), any(), any(), anyBoolean());
+        String sql = "INSERT INTO t (a, b) VALUES (?, ?)";
+        int[] positions = {sql.indexOf('?'), sql.lastIndexOf('?')};
+
+        SQLServerException e = assertThrows(SQLServerException.class, () -> stmt.replaceParameterMarkersWithValues(
+                sql, positions, new Parameter[] {new Parameter(true), forcedParameter()}, false));
+        assertTrue(e.getMessage().contains("Parameter number 2 of type Always Encrypted"), e.getMessage());
+
+        Parameter encrypted = new Parameter(true);
+        encrypted.cryptoMeta = mock(CryptoMetadata.class);
+        e = assertThrows(SQLServerException.class, () -> stmt.replaceParameterMarkersWithValues(sql, positions,
+                new Parameter[] {new Parameter(true), encrypted}, false));
+        assertTrue(e.getMessage().contains("Parameter number 2 of type Always Encrypted"), e.getMessage());
     }
 
     private static SQLServerConnection connectionTo(String server) {

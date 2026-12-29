@@ -114,6 +114,26 @@ final class ParameterEncryptionMetadataValidator {
     }
 
     /**
+     * Returns whether any parameter of any batch entry has Force Encryption set.
+     *
+     * @param batchParamValues
+     *        the batch entries, may be null
+     * @return true if a parameter has Force Encryption set
+     */
+    static boolean hasForcedParameter(List<Parameter[]> batchParamValues) {
+        if (null != batchParamValues) {
+            for (Parameter[] entry : batchParamValues) {
+                for (Parameter param : entry) {
+                    if (null != param && param.getForceEncryption()) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
      * Throws the Force Encryption error for a parameter that the server reports as plaintext.
      *
      * @param userSql

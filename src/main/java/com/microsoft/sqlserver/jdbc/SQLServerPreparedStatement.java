@@ -1038,6 +1038,22 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
     }
 
     /**
+     * Returns whether a batch entry has a parameter with Force Encryption set. Bulk copy for batch insert encrypts
+     * according to the destination column metadata only, so such a batch is sent as a parameterized batch instead,
+     * where Force Encryption is enforced.
+     */
+    private boolean batchHasForcedEncryptionParameter() {
+        if (ParameterEncryptionMetadataValidator.hasForcedParameter(batchParamValues)) {
+            if (getStatementLogger().isLoggable(Level.FINER)) {
+                getStatementLogger().finer(toString() + ": useBulkCopyForBatchInsert is not used"
+                        + " because a parameter has Force Encryption set.");
+            }
+            return true;
+        }
+        return false;
+    }
+
+    /**
      * Checks every batch entry before any of them is sent. A parameter that has Force Encryption set must have
      * encryption metadata in every entry. The metadata of the entries is the one that will be sent: the metadata
      * retrieved for the first entry when there is some, otherwise the metadata of the entry itself.
@@ -1531,8 +1547,9 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
     }
 
     /**
-     * Checks that a parameter can be inlined as a literal in a direct SQL batch. Output parameters, table-valued
-     * parameters, streams and SQLXML values cannot. The exception is caught by doExecutePreparedStatement, which then
+     * Checks that a parameter can be inlined as a literal in a direct SQL batch. Output parameters, Always Encrypted
+     * parameters (Force Encryption set, or encryption metadata present), table-valued parameters, streams and SQLXML
+     * values cannot. The exception is caught by doExecutePreparedStatement, which then
      * sends the statement as an unprepared RPC, see retryRejectedDirectSqlAsRpc(). Procedure calls are not executed
      * directly, so they are not affected.
      *
@@ -1550,6 +1567,10 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
         String unsupportedType = null;
         if (param.isOutput()) {
             unsupportedType = "OUT";
+        } else if (param.getForceEncryption() || null != param.cryptoMeta) {
+            // A literal is sent in plaintext. An Always Encrypted parameter is sent as an RPC parameter, where it is
+            // encrypted, or rejected if it has Force Encryption set and no encryption metadata.
+            unsupportedType = "Always Encrypted";
         } else if (JDBCType.TVP == param.getJdbcType()) {
             unsupportedType = "TVP";
         } else {
@@ -2917,7 +2938,8 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
             localUserSQL = userSQL;
 
             try {
-                if (this.useBulkCopyForBatchInsert && !bulkCopyHasUnsupportedTrailingSQL && isInsert(localUserSQL)) {
+                if (this.useBulkCopyForBatchInsert && !bulkCopyHasUnsupportedTrailingSQL && isInsert(localUserSQL)
+                        && !batchHasForcedEncryptionParameter()) {
                     if (null == batchParamValues) {
                         updateCounts = new int[0];
                         if (loggerExternal.isLoggable(Level.FINER)) {
@@ -3140,7 +3162,8 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
             localUserSQL = userSQL;
 
             try {
-                if (this.useBulkCopyForBatchInsert && !bulkCopyHasUnsupportedTrailingSQL && isInsert(localUserSQL)) {
+                if (this.useBulkCopyForBatchInsert && !bulkCopyHasUnsupportedTrailingSQL && isInsert(localUserSQL)
+                        && !batchHasForcedEncryptionParameter()) {
                     if (null == batchParamValues) {
                         updateCounts = new long[0];
                         if (loggerExternal.isLoggable(Level.FINER)) {
