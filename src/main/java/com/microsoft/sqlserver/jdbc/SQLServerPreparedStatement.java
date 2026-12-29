@@ -1038,9 +1038,36 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
     }
 
     /**
-     * Sends the statement parameters by RPC.
+     * Checks every batch entry before any of them is sent. A parameter that has Force Encryption set must have
+     * encryption metadata in every entry. The metadata of the entries is the one that will be sent: the metadata
+     * retrieved for the first entry when there is some, otherwise the metadata of the entry itself.
+     */
+    private void checkBatchForcedParametersEncrypted() throws SQLServerException {
+        if (null == batchParamValues) {
+            return;
+        }
+        for (Parameter[] entry : batchParamValues) {
+            for (int i = 0; i < entry.length; i++) {
+                if (entry[i].getForceEncryption()) {
+                    CryptoMetadata cryptoMeta = entry[i].cryptoMeta;
+                    if (!cryptoMetaBatch.isEmpty()) {
+                        cryptoMeta = (i < cryptoMetaBatch.size()) ? cryptoMetaBatch.get(i) : null;
+                    }
+                    if (null == cryptoMeta) {
+                        ParameterEncryptionMetadataValidator.throwForcedParameterNotEncrypted(userSQL, i);
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Sends the statement parameters by RPC. A parameter that has Force Encryption set is never sent without
+     * encryption metadata, whatever metadata the server returned, so the check is made here, before any value is
+     * written.
      */
     void sendParamsByRPC(TDSWriter tdsWriter, Parameter[] params) throws SQLServerException {
+        ParameterEncryptionMetadataValidator.checkForcedParametersEncrypted(params, userSQL);
         char[] cParamName;
         for (int index = 0; index < params.length; index++) {
             if (JDBCType.TVP == params[index].getJdbcType()) {
@@ -1290,14 +1317,15 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
                             SQLServerException.getErrString("R_UnexpectedDescribeParamFormat"), null, 0, false);
                 }
 
-                // Parameter count in the result set.
-                int paramCount = 0;
+                // Each parameter must receive exactly one row. A parameter without a row would otherwise be sent with
+                // whatever encryption state it had, so a missing, duplicate or unknown row is rejected.
+                boolean[] received = new boolean[params.length];
                 try (ResultSet secondRs = stmt.getResultSet()) {
                     while (secondRs.next()) {
-                        paramCount++;
                         String paramName = secondRs
                                 .getString(DescribeParameterEncryptionResultSet2.PARAMETERNAME.value());
-                        int paramIndex = parameterNames.indexOf(paramName);
+                        int paramIndex = ParameterEncryptionMetadataValidator.recordDescribedParameter(paramName,
+                                parameterNames, received, userSQL);
                         int cekOrdinal = secondRs
                                 .getInt(DescribeParameterEncryptionResultSet2.COLUMNENCRYPTIONKEYORDINAL.value());
                         cekEntry = cekList.get(cekOrdinal);
@@ -1323,6 +1351,8 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
                             SQLServerSecurityUtility.decryptSymmetricKey(params[paramIndex].cryptoMeta, connection,
                                     statement);
                         } else {
+                            // A plaintext row clears any metadata left from an earlier execution.
+                            params[paramIndex].cryptoMeta = null;
                             if (params[paramIndex].getForceEncryption()) {
                                 MessageFormat form = new MessageFormat(SQLServerException
                                         .getErrString("R_ForceEncryptionTrue_HonorAETrue_UnencryptedColumn"));
@@ -1337,16 +1367,11 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
                     }
                 }
 
-                if (paramCount != params.length) {
-                    // Encryption metadata wasn't sent by the server.
-                    // We expect the metadata to be sent for all the parameters in the original
-                    // sp_describe_parameter_encryption.
-                    // For parameters that don't need encryption, the encryption type is set to plaintext.
-                    MessageFormat form = new MessageFormat(
-                            SQLServerException.getErrString("R_MissingParamEncryptionMetadata"));
-                    Object[] msgArgs = {userSQL};
-                    throw new SQLServerException(this, form.format(msgArgs), null, 0, false);
-                }
+                // Encryption metadata must be sent for every parameter in the original
+                // sp_describe_parameter_encryption call. For parameters that don't need encryption, the encryption
+                // type is plaintext.
+                ParameterEncryptionMetadataValidator.checkAllParametersDescribed(received, userSQL);
+                ParameterEncryptionMetadataValidator.checkForcedParametersEncrypted(params, userSQL);
             }
         } catch (SQLException e) {
             if (e instanceof SQLServerException) {
@@ -3805,6 +3830,7 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
         }
         // Create the parameter array that we'll use for all the items in this batch.
         Parameter[] batchParam = new Parameter[inOutParam.length];
+        boolean batchForceEncryptionChecked = false;
 
         TDSWriter tdsWriter = null;
         
@@ -3871,6 +3897,13 @@ public class SQLServerPreparedStatement extends SQLServerStatement implements IS
                         for (int i = 0; i < cryptoMetaBatch.size(); i++) {
                             batchParam[i].cryptoMeta = cryptoMetaBatch.get(i);
                         }
+                    }
+
+                    // The metadata of the first entry is used for every entry. Check every entry before any of them is
+                    // sent, so that a forced parameter that would be sent in plaintext fails the whole batch.
+                    if (!batchForceEncryptionChecked) {
+                        batchForceEncryptionChecked = true;
+                        checkBatchForcedParametersEncrypted();
                     }
 
                     boolean needsPrepare = true;
