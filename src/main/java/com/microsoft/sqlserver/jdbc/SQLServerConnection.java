@@ -748,8 +748,19 @@ public class SQLServerConnection implements ISQLServerConnection, java.io.Serial
         }
     }
 
+    /**
+     * Contains the authority (STSURL) and token resource identifier (SPN) supplied by SQL Server in FEDAUTHINFO.
+     * These values reflect the server's authentication configuration. Their use depends on the authentication flow:
+     * managed identity and DefaultAzureCredential use only SPN; application callbacks receive both values unchanged.
+     * The driver does not impose a fixed authority or resource allowlist, supporting customer-configured
+     * authentication systems. Protocol checks and the selected authentication provider's requirements still apply.
+     * Both fields must be present and nonblank in FEDAUTHINFO.
+     * Pre-acquired access tokens are sent in the login exchange without requesting FEDAUTHINFO.
+     */
     class SqlFedAuthInfo {
+        /** Target resource for token acquisition, not a Kerberos SPN or service-principal client ID. */
         String spn;
+        /** Security token service URL used as the authentication authority by flows that consume it. */
         String stsurl;
 
         @Override
