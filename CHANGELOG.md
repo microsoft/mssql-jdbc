@@ -42,6 +42,11 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/)
 
 ### Fixed
 
+- **Fix HGS Signing Certificate Bootstrap**
+  - **What was fixed**: Require authenticated HTTPS when retrieving HGS signing certificates and reject redirects. HTTP deployments can use the new `enclaveAttestationSigningCertificate` property to load independently provisioned PEM, DER, or PKCS#7 signing certificates without downloading signing material.
+  - **Impact**: Enclave sessions are isolated by signing trust. AAS and NONE behavior is unchanged.
+  - **Application action required**: Existing HTTP HGS configurations must migrate to HTTPS or configure an approved signing certificate bundle. Provision all certificates needed during rotation and recreate connections after updating the bundle. HTTPS bootstrap uses the JVM's HTTPS trust configuration, not SQL connection certificate settings.
+
 - **Fix Stored-Procedure Routing and Typed Values in Direct Execution** [#3083](https://github.com/microsoft/mssql-jdbc/pull/3083)
   - **What was fixed**: Routed stored-procedure calls through typed RPC execution and corrected direct literal handling for numeric targets, temporal values and Calendar time zones, national character types, negative values, adjacent keywords, unset parameters, and generated keys.
   - **Who benefits**: Applications using `prepareMethod=none`, or `scopeTempTablesToConnection` when it selects direct execution.

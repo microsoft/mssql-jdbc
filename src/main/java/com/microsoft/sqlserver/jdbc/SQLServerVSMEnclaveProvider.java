@@ -8,8 +8,17 @@ package com.microsoft.sqlserver.jdbc;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.net.URL;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Paths;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -28,8 +37,11 @@ import java.text.MessageFormat;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collection;
 import java.util.concurrent.ConcurrentHashMap;
+
+import javax.net.ssl.HttpsURLConnection;
 
 
 /**
@@ -46,51 +58,111 @@ public class SQLServerVSMEnclaveProvider implements ISQLServerEnclaveProvider {
     private VSMAttestationResponse hgsResponse = null;
     private String attestationUrl = null;
     private EnclaveSession enclaveSession = null;
+    private final byte[] signingCertificates;
+    private final String signingTrustIdentity;
 
     /**
-     * default constructor
+     * Creates an HGS provider that retrieves signing certificates over authenticated HTTPS.
      */
     public SQLServerVSMEnclaveProvider() {
-        // default constructor
+        signingCertificates = null;
+        signingTrustIdentity = "https";
+    }
+
+    SQLServerVSMEnclaveProvider(String certificatePath) throws SQLServerException {
+        if (null == certificatePath || certificatePath.isEmpty()) {
+            signingCertificates = null;
+            signingTrustIdentity = "https";
+        } else {
+            try (InputStream input = Files.newInputStream(Paths.get(certificatePath))) {
+                Collection<? extends java.security.cert.Certificate> certificates = CertificateFactory
+                        .getInstance("X.509").generateCertificates(input);
+                if (certificates.isEmpty()) {
+                    throw new CertificateException(SQLServerException.getErrString("R_HgsSigningCertificateError"));
+                }
+                ByteArrayOutputStream encoded = new ByteArrayOutputStream();
+                for (java.security.cert.Certificate certificate : certificates) {
+                    ((X509Certificate) certificate).checkValidity();
+                    encoded.write(certificate.getEncoded());
+                }
+                signingCertificates = encoded.toByteArray();
+                // Identify the loaded contents, not the path: replacing a bundle must not reuse an older session.
+                signingTrustIdentity = "provisioned:" + Base64.getEncoder()
+                        .encodeToString(MessageDigest.getInstance("SHA-256").digest(signingCertificates));
+            } catch (IOException | GeneralSecurityException | InvalidPathException e) {
+                throw new SQLServerException(SQLServerException.getErrString("R_HgsSigningCertificateError"), null, 0,
+                        e);
+            }
+        }
     }
 
     @Override
     public void getAttestationParameters(String url) throws SQLServerException {
         if (null == vsmParams) {
+            validateAttestationUrl(url);
             attestationUrl = url;
             vsmParams = new VSMAttestationParameters();
         }
+    }
+
+    private void validateAttestationUrl(String url) throws SQLServerException {
+        try {
+            URI endpoint = new URI(null == url ? "" : url);
+            String scheme = endpoint.getScheme();
+            if ((!"https".equalsIgnoreCase(scheme) && !"http".equalsIgnoreCase(scheme)) || null == endpoint.getHost()
+                    || null != endpoint.getRawUserInfo() || null != endpoint.getRawQuery()
+                    || null != endpoint.getRawFragment() || endpoint.getPort() > 65535 || endpoint.getPort() == 0) {
+                throw new SQLServerException(SQLServerException.getErrString("R_HgsAttestationUrlError"), null);
+            }
+            if ("http".equalsIgnoreCase(scheme) && null == signingCertificates) {
+                throw new SQLServerException(SQLServerException.getErrString("R_HgsHttpsRequired"), null);
+            }
+        } catch (URISyntaxException e) {
+            throw new SQLServerException(SQLServerException.getErrString("R_HgsAttestationUrlError"), null, 0, e);
+        }
+    }
+
+    String getSessionCacheKey(String serverName, String catalog) {
+        StringBuilder key = new StringBuilder();
+        // Length prefixes keep endpoint and policy boundaries unambiguous in the shared cache.
+        for (String part : new String[] {serverName, catalog, attestationUrl, signingTrustIdentity}) {
+            key.append(null == part ? -1 : part.length()).append(':');
+            if (null != part) {
+                key.append(part);
+            }
+        }
+        return key.toString();
     }
 
     @Override
     public ArrayList<byte[]> createEnclaveSession(SQLServerConnection connection, SQLServerStatement statement,
             String userSql, String preparedTypeDefinitions, Parameter[] params,
             ArrayList<String> parameterNames) throws SQLServerException {
-        // Check if the session exists in our cache
-        StringBuilder keyLookup = new StringBuilder(connection.getServerName()).append(connection.getCatalog())
-                .append(attestationUrl);
-        EnclaveCacheEntry entry = enclaveCache.getSession(keyLookup.toString());
+        hgsResponse = null;
+        validateAttestationUrl(attestationUrl);
+        String keyLookup = getSessionCacheKey(connection.getServerName(), connection.getCatalog());
+        EnclaveCacheEntry entry = enclaveCache.getSession(keyLookup);
         if (null != entry) {
             this.enclaveSession = entry.getEnclaveSession();
             this.vsmParams = (VSMAttestationParameters) entry.getBaseAttestationRequest();
         }
-        ArrayList<byte[]> b = describeParameterEncryption(connection, statement, userSql, preparedTypeDefinitions,
-                params, parameterNames);
-        if (connection.enclaveEstablished()) {
-            return b;
-        } else if (null != hgsResponse && !connection.enclaveEstablished()) {
-
-            // If not, set it up
-            try {
-                enclaveSession = new EnclaveSession(hgsResponse.getSessionID(),
-                        vsmParams.createSessionSecret(hgsResponse.getDHpublicKey()));
-                enclaveCache.addEntry(connection.getServerName(), connection.getCatalog(),
-                        connection.enclaveAttestationUrl, vsmParams, enclaveSession);
-            } catch (GeneralSecurityException e) {
-                SQLServerException.makeFromDriverError(connection, this, e.getLocalizedMessage(), "0", false, e);
+        try {
+            ArrayList<byte[]> b = describeParameterEncryption(connection, statement, userSql, preparedTypeDefinitions,
+                    params, parameterNames);
+            if (null != hgsResponse && !connection.enclaveEstablished()) {
+                try {
+                    enclaveSession = new EnclaveSession(hgsResponse.getSessionID(),
+                            vsmParams.createSessionSecret(hgsResponse.getDHpublicKey()));
+                    enclaveCache.addEntry(keyLookup, vsmParams, enclaveSession);
+                } catch (GeneralSecurityException e) {
+                    SQLServerException.makeFromDriverError(connection, this, e.getLocalizedMessage(), "0", false, e);
+                }
             }
+            return b;
+        } finally {
+            // A candidate belongs to one attempt, including failures after validation while closing SQL resources.
+            hgsResponse = null;
         }
-        return b;
     }
 
     @Override
@@ -101,6 +173,7 @@ public class SQLServerVSMEnclaveProvider implements ISQLServerEnclaveProvider {
         enclaveSession = null;
         vsmParams = null;
         attestationUrl = null;
+        hgsResponse = null;
     }
 
     @Override
@@ -108,45 +181,81 @@ public class SQLServerVSMEnclaveProvider implements ISQLServerEnclaveProvider {
         return enclaveSession;
     }
 
-    private void validateAttestationResponse() throws SQLServerException {
-        if (null != hgsResponse) {
-            try {
-                byte[] attestationCerts = getAttestationCertificates();
-                hgsResponse.validateCert(attestationCerts);
-                hgsResponse.validateStatementSignature();
-                hgsResponse.validateDHPublicKey();
-            } catch (IOException | GeneralSecurityException e) {
-                SQLServerException.makeFromDriverError(null, this, e.getLocalizedMessage(), "0", false, e);
+    private void validateAttestationResponse(VSMAttestationResponse response) throws SQLServerException {
+        try {
+            byte[] attestationCerts = getAttestationCertificates();
+            response.validateCert(attestationCerts);
+            response.validateStatementSignature();
+            response.validateDHPublicKey();
+            if (null == signingCertificates) {
+                // Only publish downloaded signing material after the complete attestation has passed.
+                certificateCache.putIfAbsent(attestationUrl, new X509CertificateEntry(attestationCerts));
             }
+        } catch (IOException | GeneralSecurityException e) {
+            SQLServerException.makeFromDriverError(null, this, e.getLocalizedMessage(), "0", false, e);
         }
     }
 
     private static ConcurrentHashMap<String, X509CertificateEntry> certificateCache = new ConcurrentHashMap<>();
 
-    private byte[] getAttestationCertificates() throws IOException {
+    byte[] getAttestationCertificates() throws IOException, SQLServerException {
+        validateAttestationUrl(attestationUrl);
+        if (null != signingCertificates) {
+            // HTTP deployments use only administrator-provisioned signers; never merge downloaded certificates.
+            return signingCertificates.clone();
+        }
         byte[] certData = null;
         X509CertificateEntry cacheEntry = certificateCache.get(attestationUrl);
         if (null != cacheEntry && !cacheEntry.expired()) {
             certData = cacheEntry.getCertificates();
         } else if (null != cacheEntry && cacheEntry.expired()) {
-            certificateCache.remove(attestationUrl);
+            certificateCache.remove(attestationUrl, cacheEntry);
         }
 
         if (null == certData) {
-            java.net.URL url = new java.net.URL(attestationUrl + "/attestationservice.svc/v2.0/signingCertificates/");
-            java.net.URLConnection con = url.openConnection();
-            byte[] buff = new byte[con.getInputStream().available()];
-            con.getInputStream().read(buff, 0, buff.length);
-            String s = new String(buff);
-            // omit the square brackets that come with the JSON
-            String[] bytesString = s.substring(1, s.length() - 1).split(",");
-            certData = new byte[bytesString.length];
-            for (int i = 0; i < certData.length; i++) {
-                certData[i] = (byte) (Integer.parseInt(bytesString[i]));
-            }
-            certificateCache.put(attestationUrl, new X509CertificateEntry(certData));
+            URL url = new URL(attestationUrl + "/attestationservice.svc/v2.0/signingCertificates/");
+            certData = readSigningCertificates((HttpsURLConnection) url.openConnection());
         }
         return certData;
+    }
+
+    static byte[] readSigningCertificates(HttpsURLConnection connection) throws IOException {
+        // A redirect must not transfer signing trust to a different endpoint, even if it also uses HTTPS.
+        connection.setInstanceFollowRedirects(false);
+        try {
+            if (HttpURLConnection.HTTP_OK != connection.getResponseCode()) {
+                throw new IOException(SQLServerException.getErrString("R_HgsSigningCertificateResponseError"));
+            }
+            try (InputStream input = connection.getInputStream();
+                    ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+                byte[] buffer = new byte[4096];
+                int count;
+                while (-1 != (count = input.read(buffer))) {
+                    if (output.size() + count > 1024 * 1024) {
+                        throw new IOException(SQLServerException.getErrString("R_HgsSigningCertificateResponseError"));
+                    }
+                    output.write(buffer, 0, count);
+                }
+                String json = new String(output.toByteArray(), StandardCharsets.UTF_8).trim();
+                if (!json.startsWith("[") || !json.endsWith("]") || json.length() <= 2) {
+                    throw new IOException(SQLServerException.getErrString("R_HgsSigningCertificateResponseError"));
+                }
+                String[] values = json.substring(1, json.length() - 1).split(",", -1);
+                byte[] certificates = new byte[values.length];
+                for (int i = 0; i < values.length; i++) {
+                    int value = Integer.parseInt(values[i].trim());
+                    if (value < 0 || value > 255) {
+                        throw new NumberFormatException();
+                    }
+                    certificates[i] = (byte) value;
+                }
+                return certificates;
+            }
+        } catch (NumberFormatException e) {
+            throw new IOException(SQLServerException.getErrString("R_HgsSigningCertificateResponseError"), e);
+        } finally {
+            connection.disconnect();
+        }
     }
 
     private ArrayList<byte[]> describeParameterEncryption(SQLServerConnection connection, SQLServerStatement statement,
@@ -178,9 +287,9 @@ public class SQLServerVSMEnclaveProvider implements ISQLServerEnclaveProvider {
                     if (connection.isAEv2() && stmt.getMoreResults()) {
                         try (ResultSet hgsRs = (SQLServerResultSet) stmt.getResultSet()) {
                             if (hgsRs.next()) {
-                                hgsResponse = new VSMAttestationResponse(hgsRs.getBytes(1));
-                                // This validates and establishes the enclave session if valid
-                                validateAttestationResponse();
+                                VSMAttestationResponse candidate = new VSMAttestationResponse(hgsRs.getBytes(1));
+                                validateAttestationResponse(candidate);
+                                hgsResponse = candidate;
                             } else {
                                 SQLServerException.makeFromDriverError(null, this,
                                         SQLServerException.getErrString("R_UnableRetrieveParameterMetadata"), "0",
