@@ -434,6 +434,8 @@ public class EnclavePackageTest extends AbstractTest {
     public static void testBadAttestationResponse() throws SQLServerException {
         try {
             byte[] responseBytes = new byte[36];
+            // Declare the 16 session bytes that follow so framing passes and the empty health certificate is parsed.
+            responseBytes[16] = 16;
             VSMAttestationResponse resp = new VSMAttestationResponse(responseBytes);
         } catch (SQLServerException e) {
             assertTrue(e.getMessage().matches(TestUtils.formatErrorMsg("R_HealthCertError")));
