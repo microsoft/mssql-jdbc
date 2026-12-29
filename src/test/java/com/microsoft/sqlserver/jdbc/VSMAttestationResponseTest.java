@@ -152,8 +152,8 @@ class VSMAttestationResponseTest {
         VSMAttestationResponse shortReport = new VSMAttestationResponse(createResponse(223, -1, 1, 0));
         VSMAttestationResponse oversizedReport = new VSMAttestationResponse(createResponse(225, -1, 1, 0));
 
-        assertRejected(shortReport, "R_InvalidSignedStatement");
-        assertRejected(oversizedReport, "R_InvalidSignedStatement");
+        assertRejected(shortReport, "R_EnclavePackageLengthError");
+        assertRejected(oversizedReport, "R_EnclavePackageLengthError");
     }
 
     @Test

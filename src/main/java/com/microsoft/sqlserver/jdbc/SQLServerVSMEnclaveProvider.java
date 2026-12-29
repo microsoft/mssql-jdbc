@@ -405,10 +405,11 @@ class VSMAttestationResponse extends BaseAttestationResponse {
         }
 
         // The signed report must declare all identity bytes as part of the report, not only in trailing signed data.
+        // The signature is already valid here, so an invalid size is a length error rather than a signature error.
         long reportSize = ByteBuffer.wrap(signedStatement).order(ByteOrder.LITTLE_ENDIAN).getInt() & 0xFFFFFFFFL;
         if (reportSize < ENCLAVE_IDENTITY_OFFSET + ENCLAVE_IDENTITY_SIZE || reportSize > signedStatement.length) {
             SQLServerException.makeFromDriverError(null, this,
-                    SQLServerResource.getResource("R_InvalidSignedStatement"), "0", false);
+                    SQLServerResource.getResource("R_EnclavePackageLengthError"), "0", false);
         }
 
         // Signature is verified; now confirm the enclave public key is the one committed to by the signed report.

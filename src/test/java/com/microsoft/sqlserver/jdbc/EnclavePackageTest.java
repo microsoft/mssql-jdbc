@@ -2,6 +2,7 @@ package com.microsoft.sqlserver.jdbc;
 
 import static org.junit.Assert.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -430,18 +431,13 @@ public class EnclavePackageTest extends AbstractTest {
     /*
      * Test bad Attestation response
      */
-    @SuppressWarnings("unused")
-    public static void testBadAttestationResponse() throws SQLServerException {
-        try {
-            byte[] responseBytes = new byte[36];
-            // Declare the 16 session bytes that follow so framing passes and the empty health certificate is parsed.
-            responseBytes[16] = 16;
-            VSMAttestationResponse resp = new VSMAttestationResponse(responseBytes);
-        } catch (SQLServerException e) {
-            assertTrue(e.getMessage().matches(TestUtils.formatErrorMsg("R_HealthCertError")));
-        } catch (Exception e) {
-            fail(TestResource.getResource("R_unexpectedException") + e.getMessage());
-        }
+    public static void testBadAttestationResponse() {
+        byte[] responseBytes = new byte[36];
+        // Declare the 16 session bytes that follow so framing passes and the empty health certificate is parsed.
+        responseBytes[16] = 16;
+        // assertThrows fails the test if the constructor ever stops rejecting the empty certificate.
+        SQLServerException e = assertThrows(SQLServerException.class, () -> new VSMAttestationResponse(responseBytes));
+        assertTrue(e.getMessage().matches(TestUtils.formatErrorMsg("R_HealthCertError")));
     }
 
     /*
