@@ -4,9 +4,14 @@
  */
 package com.microsoft.sqlserver.jdbc;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
 import java.sql.JDBCType;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.ShardingKey;
+import java.sql.Statement;
 
 import javax.sql.ConnectionPoolDataSource;
 
@@ -34,6 +39,18 @@ public class JDBC43Test extends AbstractTest {
     @BeforeAll
     public static void setupTests() throws Exception {
         setConnection();
+    }
+
+    @Test
+    public void enquoteIdentifierResolvesBracketedColumn() throws SQLException {
+        try (Statement statement = connection.createStatement()) {
+            String column = statement.enquoteIdentifier("[order]]items]", true);
+            String sql = String.format("SELECT %s FROM (SELECT 42 AS [order]]items]) AS t", column);
+            try (ResultSet result = statement.executeQuery(sql)) {
+                assertTrue(result.next());
+                assertEquals(42, result.getInt(1));
+            }
+        }
     }
 
     /**
