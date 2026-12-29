@@ -113,7 +113,7 @@
 			<version>${antlr-runtime.version}</version>
 			<optional>true</optional>
 		</dependency>
-		<!-- dependencies for AAS Enclave Provider -->
+		<!-- Gson is required for AAS and VSM enclave attestation. -->
 		<dependency>
 			<groupId>com.google.code.gson</groupId>
 			<artifactId>gson</artifactId>
