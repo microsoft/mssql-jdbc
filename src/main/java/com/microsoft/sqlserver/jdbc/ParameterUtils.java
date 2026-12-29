@@ -91,13 +91,23 @@ final class ParameterUtils {
                     if (offset == len)
                         break;
 
-                    if (sql.charAt(offset) == '*') { // If '/* ... */' comment
-                        while (++offset < len) { // Go thru comment.
-                            if (sql.charAt(offset) == '*' && offset + 1 < len && sql.charAt(offset + 1) == '/') {
-                                // If end of comment
+                    if (sql.charAt(offset) == '*') {
+                        // T-SQL block comments can nest; only the outer closing delimiter resumes the scan.
+                        int depth = 1;
+                        offset++;
+                        while (offset + 1 < len && depth > 0) {
+                            if (sql.charAt(offset) == '/' && sql.charAt(offset + 1) == '*') {
+                                depth++;
                                 offset += 2;
-                                break;
+                            } else if (sql.charAt(offset) == '*' && sql.charAt(offset + 1) == '/') {
+                                depth--;
+                                offset += 2;
+                            } else {
+                                offset++;
                             }
+                        }
+                        if (depth > 0) {
+                            offset = len;
                         }
                         break;
                     } else if (sql.charAt(offset) == '-')
