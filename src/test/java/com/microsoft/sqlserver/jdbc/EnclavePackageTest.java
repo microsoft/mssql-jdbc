@@ -2,6 +2,7 @@ package com.microsoft.sqlserver.jdbc;
 
 import static org.junit.Assert.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -178,6 +179,13 @@ public class EnclavePackageTest extends AbstractTest {
             -100, -100, 112, -96, 80, 12, 90, 78, 36, 40, -56, -90, -60, -77, -77, -56, 53, -93, -10, -22, -47, 15, 5,
             -90, -67, 111, -82, -94, 96, -68, -79, -3, -51, -108, 41, 112, -89, 22, -92, 88, 37, 66, 20, 93, 111, 102,
             -69, -20, -47, -43, -24, 82, -41, 12, -58, 53, 68, -76, -94, -116, 75, 14, 24, -43, 73, -78, -87, 21};
+
+    /*
+     * Shares a copy of the captured SQL Server response with standalone attestation tests.
+     */
+    static byte[] getHealthReportCertificate() {
+        return healthReportCertificate.clone();
+    }
 
     @Parameters
     public static String[][] enclaveParams() throws Exception {
@@ -423,16 +431,13 @@ public class EnclavePackageTest extends AbstractTest {
     /*
      * Test bad Attestation response
      */
-    @SuppressWarnings("unused")
-    public static void testBadAttestationResponse() throws SQLServerException {
-        try {
-            byte[] responseBytes = new byte[36];
-            VSMAttestationResponse resp = new VSMAttestationResponse(responseBytes);
-        } catch (SQLServerException e) {
-            assertTrue(e.getMessage().matches(TestUtils.formatErrorMsg("R_HealthCertError")));
-        } catch (Exception e) {
-            fail(TestResource.getResource("R_unexpectedException") + e.getMessage());
-        }
+    public static void testBadAttestationResponse() {
+        byte[] responseBytes = new byte[36];
+        // Declare the 16 session bytes that follow so framing passes and the empty health certificate is parsed.
+        responseBytes[16] = 16;
+        // assertThrows fails the test if the constructor ever stops rejecting the empty certificate.
+        SQLServerException e = assertThrows(SQLServerException.class, () -> new VSMAttestationResponse(responseBytes));
+        assertTrue(e.getMessage().matches(TestUtils.formatErrorMsg("R_HealthCertError")));
     }
 
     /*
